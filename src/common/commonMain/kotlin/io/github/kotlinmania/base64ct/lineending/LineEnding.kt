@@ -1,28 +1,82 @@
-// port-lint: source src/line_ending.rs
+// port-lint: source line_ending.rs
+@file:OptIn(ExperimentalUnsignedTypes::class)
+
 package io.github.kotlinmania.base64ct.lineending
 
-internal const val CHAR_CR: Byte = 13
-internal const val CHAR_LF: Byte = 10
+// Line endings.
 
-/** Newline conventions supported by wrapped Base64. */
-enum class LineEnding {
-    CR,
-    LF,
-    CRLF,
-    ;
+/**
+ * Carriage return
+ */
+public val CHAR_CR: UByte = 0x0du.toUByte()
 
-    fun asBytes(): ByteArray =
+/**
+ * Line feed
+ */
+public val CHAR_LF: UByte = 0x0au.toUByte()
+
+/**
+ * Line endings: variants of newline characters that can be used with Base64.
+ *
+ * Use [LineEnding.default] to get an appropriate line ending for the
+ * current operating system.
+ */
+public sealed class LineEnding {
+    /**
+     * Carriage return: `\r` (Pre-OS X Macintosh)
+     */
+    public data object CR : LineEnding()
+    /**
+     * Line feed: `\n` (Unix OSes)
+     */
+    public data object LF : LineEnding()
+    /**
+     * Carriage return + line feed: `\r\n` (Windows)
+     */
+    public data object Crlf : LineEnding()
+
+    public fun rustEquals(other: LineEnding): Boolean = this == other
+
+    private fun kmDiscriminant(): Int =
         when (this) {
-            CR -> byteArrayOf(CHAR_CR)
-            LF -> byteArrayOf(CHAR_LF)
-            CRLF -> byteArrayOf(CHAR_CR, CHAR_LF)
+        CR -> 0
+        LF -> 1
+        Crlf -> 2
         }
 
-    fun len(): Int = asBytes().size
+    public fun toByte(): Byte = kmDiscriminant().toByte()
 
-    companion object {
-        fun default(): LineEnding = platformLineEnding()
+    public fun toUByte(): UByte = kmDiscriminant().toUByte()
+
+    public fun toShort(): Short = kmDiscriminant().toShort()
+
+    public fun toUShort(): UShort = kmDiscriminant().toUShort()
+
+    public fun toInt(): Int = kmDiscriminant()
+
+    public fun toUInt(): UInt = kmDiscriminant().toUInt()
+
+    public fun toLong(): Long = kmDiscriminant().toLong()
+
+    public fun toULong(): ULong = kmDiscriminant().toULong()
+
+    /**
+     * Get the byte serialization of this [LineEnding].
+     */
+    public open fun asBytes(): List<UByte> =
+        when (this) {
+            LineEnding.CR -> ubyteArrayOf(CHAR_CR)
+            LineEnding.LF -> ubyteArrayOf(CHAR_LF)
+            LineEnding.Crlf -> ubyteArrayOf(CHAR_CR, CHAR_LF)
+        }
+
+    /**
+     * Get the encoded length of this [LineEnding].
+     */
+    public open fun len(): Int = this.asBytes().size
+
+    public companion object {
+        // Default line ending matches conventions for target OS
+        public fun default(): LineEnding = LineEnding.Crlf
     }
 }
-
-internal expect fun platformLineEnding(): LineEnding

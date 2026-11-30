@@ -1,50 +1,92 @@
-// port-lint: source src/errors.rs
+// port-lint: source errors.rs
 package io.github.kotlinmania.base64ct.errors
 
-private const val INVALID_ENCODING_MSG = "invalid Base64 encoding"
-private const val INVALID_LENGTH_MSG = "invalid Base64 length"
+import io.github.kotlinmania.rustlang.core.result.Result
 
-/** Insufficient output buffer length. */
-data object InvalidLengthError {
-    override fun toString(): String = INVALID_LENGTH_MSG
+// Error types
 
-    fun fmt(): String = toString()
+public val INVALID_ENCODING_MSG: String = "invalid Base64 encoding"
 
-    fun fmt(f: StringBuilder): StringBuilder = f.append(toString())
+public val INVALID_LENGTH_MSG: String = "invalid Base64 length"
 
-    fun toError(): Error = Error.InvalidLength
+/**
+ * Insufficient output buffer length.
+ */
+public open class InvalidLengthError : Error {
+    public open fun clone(): InvalidLengthError = InvalidLengthError()
+
+    public open fun fmt(f: StringBuilder): Result<Unit, Unit> = run { f.append(INVALID_LENGTH_MSG); Result.Ok<Unit, Unit>(Unit) }
+
+    public companion object
 }
 
-/** Invalid encoding of the provided Base64 string. */
-data object InvalidEncodingError {
-    override fun toString(): String = INVALID_ENCODING_MSG
+/**
+ * Invalid encoding of provided Base64 string.
+ */
+public open class InvalidEncodingError : Error {
+    public open fun clone(): InvalidEncodingError = InvalidEncodingError()
 
-    fun fmt(): String = toString()
+    public open fun fmt(f: StringBuilder): Result<Unit, Unit> = run { f.append(INVALID_ENCODING_MSG); Result.Ok<Unit, Unit>(Unit) }
 
-    fun fmt(f: StringBuilder): StringBuilder = f.append(toString())
-
-    fun toError(): Error = Error.InvalidEncoding
+    public companion object
 }
 
-/** An invalid encoding or an insufficient output buffer. */
-enum class Error {
-    InvalidEncoding,
-    InvalidLength,
-    ;
+/**
+ * Generic error, union of [InvalidLengthError] and [InvalidEncodingError].
+ */
+public sealed class Error {
+    /**
+     * Invalid encoding of provided Base64 string.
+     */
+    public data object InvalidEncoding : Error()
+    /**
+     * Insufficient output buffer length.
+     */
+    public data object InvalidLength : Error()
 
-    override fun toString(): String =
+    public fun rustEquals(other: Error): Boolean = this == other
+
+    private fun kmDiscriminant(): Int =
         when (this) {
-            InvalidEncoding -> INVALID_ENCODING_MSG
-            InvalidLength -> INVALID_LENGTH_MSG
+        InvalidEncoding -> 0
+        InvalidLength -> 1
         }
 
-    fun fmt(): String = toString()
+    public fun toByte(): Byte = kmDiscriminant().toByte()
 
-    fun fmt(f: StringBuilder): StringBuilder = f.append(toString())
+    public fun toUByte(): UByte = kmDiscriminant().toUByte()
 
-    companion object {
-        fun from(error: InvalidEncodingError): Error = InvalidEncoding
+    public fun toShort(): Short = kmDiscriminant().toShort()
 
-        fun from(error: InvalidLengthError): Error = InvalidLength
+    public fun toUShort(): UShort = kmDiscriminant().toUShort()
+
+    public fun toInt(): Int = kmDiscriminant()
+
+    public fun toUInt(): UInt = kmDiscriminant().toUInt()
+
+    public fun toLong(): Long = kmDiscriminant().toLong()
+
+    public fun toULong(): ULong = kmDiscriminant().toULong()
+
+    public open fun fmt(f: StringBuilder): Result<Unit, Unit> {
+        val s =
+            when (this) {
+                Error.InvalidEncoding -> INVALID_ENCODING_MSG
+                Error.InvalidLength -> INVALID_LENGTH_MSG
+            }
+        return run { f.append(s); Result.Ok<Unit, Unit>(Unit) }
     }
+
+    public companion object {
+        public fun from(arg0: InvalidEncodingError): Error = Error.InvalidEncoding
+
+        public fun from(arg0: InvalidLengthError): Error = Error.InvalidLength
+
+        public fun from(arg0: Utf8Error): Error = Error.InvalidEncoding
+    }
+}
+
+public fun fromError(err: Error): Error {
+    // Note(tarcieri): better customize `ErrorKind`?
+    return Error.new(ErrorKind.InvalidData, err)
 }
