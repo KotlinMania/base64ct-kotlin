@@ -1,165 +1,39 @@
 // port-lint: source encoder.rs
-@file:OptIn(ExperimentalUnsignedTypes::class)
-
 package io.github.kotlinmania.base64ct.encoder
 
+import io.github.kotlinmania.base64ct.ByteSlice
+import io.github.kotlinmania.base64ct.EncodeResult
+import io.github.kotlinmania.base64ct.EncoderResult
+import io.github.kotlinmania.base64ct.FinishResult
 import io.github.kotlinmania.base64ct.MIN_LINE_WIDTH
+import io.github.kotlinmania.base64ct.OperationResult
+import io.github.kotlinmania.base64ct.ReadResult
+import io.github.kotlinmania.base64ct.asSlice
 import io.github.kotlinmania.base64ct.encoding.Encoding
+import io.github.kotlinmania.base64ct.encoding.encodeSlice
 import io.github.kotlinmania.base64ct.errors.Error
-import io.github.kotlinmania.base64ct.errors.Error.InvalidLength
-import io.github.kotlinmania.base64ct.errors.InvalidLengthError
 import io.github.kotlinmania.base64ct.lineending.LineEnding
-import io.github.kotlinmania.rustlang.core.mem.RustMutableReference
-import io.github.kotlinmania.rustlang.core.num.checkedAdd
-import io.github.kotlinmania.rustlang.core.num.checkedMul
-import io.github.kotlinmania.rustlang.core.num.checkedSub
-import io.github.kotlinmania.rustlang.core.result.Result
-import io.github.kotlinmania.rustlang.core.slice.len
-import io.github.kotlinmania.rustlang.core.slice.splitAt
-import io.github.kotlinmania.rustlang.core.slice.splitAtMut
-import io.github.kotlinmania.rustlang.core.str.len
-import io.github.kotlinmania.rustlang.core.str.splitAt
+import io.github.kotlinmania.base64ct.usizeCheckedAdd
+import io.github.kotlinmania.base64ct.usizeCheckedMul
+import io.github.kotlinmania.base64ct.usizeCheckedSub
 
 // Buffered Base64 encoder.
 
 /**
  * Stateful Base64 encoder with support for buffered, incremental encoding.
  *
- * The `E` type parameter can be any type which impls [Encoding] such as
- * [Base64] or [Base64Unpadded].
+ * The `E` type parameter can be any type which implements [Encoding] such as
+ * `Base64` or `Base64Unpadded`.
  */
-public open class Encoder<E : Encoding<Unpadded>, Unpadded>(
-    /**
-     * Output buffer.
-     */
-    public var output: MutableList<UByte>,
-    /**
-     * Cursor within the output buffer.
-     */
-    public var position: Int,
-    /**
-     * Block buffer used for non-block-aligned data.
-     */
-    public var blockBuffer: BlockBuffer,
-    /**
-     * Configuration and state for line-wrapping the output at a specified
-     * column.
-     */
-    public var lineWrapper: LineWrapper?,
-    /**
-     * Phantom parameter for the Base64 encoding in use.
-     */
-    public var encoding: Unit,
-) : Write<Encoder<E, Unpadded>> {
-    /**
-     * Encode the provided buffer as Base64, writing it to the output buffer.
-     *
-     * # Returns
-     * - `Ok(())` if the expected amount of data was read
-     * - `Err(Error.InvalidLength)` if there is insufficient space in the output buffer
-     */
-    public open fun encode(input: List<UByte>): Result<Unit, Error> {
-        var input1 = input
-        // If there's data in the block buffer, fill it
-        if (!this.blockBuffer.isEmpty()) {
-            when (val tryResult = this.processBuffer(input1)) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Unit, Error>(tryResult.errValue()) }
-        }
-        while (!input1.isEmpty()) {
-            // Attempt to encode a stride of block-aligned data
-            val inBlocks = input1.size / 3
-            val outBlocks = this.remaining().len() / 4
-            val blocks = minOf(inBlocks, outBlocks)
-            // When line wrapping, cap the block-aligned stride at near/at line length
-            when (val matchVal = this.lineWrapper) {
-                null -> {}
-                else -> {
-                    val lineWrapper = matchVal
-                    when (val tryResult = lineWrapper.wrapBlocks(blocks)) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Unit, Error>(tryResult.errValue()) }
-                }
-            }
-            if (blocks > 0) {
-                val len = when (val tryResult = (blocks.checkedMul(3)?.let { Result.Ok<Unit, Error>(it) } ?: Result.Err<Unit, Error>(InvalidLength))) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Unit, Error>(tryResult.errValue()) }
-                val (inAligned, inRem) = input1.splitAt(len)
-                input1 = inRem
-                when (val tryResult = this.performEncode(inAligned)) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Unit, Error>(tryResult.errValue()) }
-            }
-            // If there's remaining non-aligned data, fill the block buffer
-            if (!input1.isEmpty()) {
-                when (val tryResult = this.processBuffer(input1)) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Unit, Error>(tryResult.errValue()) }
-            }
-        }
-        return Result.Ok<Unit, Error>(Unit)
-    }
-
-    /**
-     * Get the position inside of the output buffer where the write cursor
-     * is currently located.
-     */
-    public open fun position(): Int = this.position
-
-    /**
-     * Finish encoding data, returning the resulting Base64 as a `String`.
-     */
-    public open fun finish(): Result<String, Error> = this.finishWithRemaining().map({ (base64, _) -> base64 })
-
-    /**
-     * Finish encoding data, returning the resulting Base64 as a `String`
-     * along with the remaining space in the output buffer.
-     */
-    public open fun finishWithRemaining(): Result<Pair<String, MutableList<UByte>>, Error> {
-        if (!this.blockBuffer.isEmpty()) {
-            val bufferLen = this.blockBuffer.position
-            val block = this.blockBuffer.bytes
-            when (val tryResult = this.performEncode(((block).sliceArray(0 until bufferLen)))) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Pair<String, MutableList<UByte>>, Error>(tryResult.errValue()) }
-        }
-        val (base64, remaining) = this.output.splitAtMut(this.position)
-        return Result.Ok<Pair<String, MutableList<UByte>>, Error>(Pair(when (val tryResult = String.fromUtf8(base64)) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err(tryResult.errValue()) }, remaining))
-    }
-
-    /**
-     * Borrow the remaining data in the buffer.
-     */
-    public open fun remaining(): MutableList<UByte> = this.output.subList(this.position, this.output.size)
-
-    /**
-     * Fill the block buffer with data, consuming and encoding it when the
-     * buffer is full.
-     */
-    public open fun processBuffer(input: List<UByte>): Result<Unit, Error> {
-        when (val tryResult = this.blockBuffer.fill(input)) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Unit, Error>(tryResult.errValue()) }
-        if (this.blockBuffer.isFull()) {
-            val block = this.blockBuffer.take()
-            when (val tryResult = this.performEncode(block)) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Unit, Error>(tryResult.errValue()) }
-        }
-        return Result.Ok<Unit, Error>(Unit)
-    }
-
-    /**
-     * Perform Base64 encoding operation.
-     */
-    public open fun performEncode(input: List<UByte>, encodeEFn: (List<UByte>, MutableList<UByte>) -> Result<String, InvalidLengthError>): Result<Int, Error> {
-        val len = when (val tryResult = encodeEFn(input, this.remaining())) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Int, Error>(tryResult.errValue()) }.len()
-        // Insert newline characters into the output as needed
-        when (val matchVal = this.lineWrapper) {
-            null -> {}
-            else -> {
-                val lineWrapper = matchVal
-                when (val tryResult = lineWrapper.insertNewlines(this.output.subList(this.position, this.output.size), len)) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Int, Error>(tryResult.errValue()) }
-            }
-        }
-        this.position = when (val tryResult = (this.position.checkedAdd(len)?.let { Result.Ok(it) } ?: Result.Err(InvalidLength))) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Int, Error>(tryResult.errValue()) }
-        return Result.Ok<Int, Error>(len)
-    }
-
-    public override fun write(buf: List<UByte>): Result<Int, io.github.kotlinmania.rustlang.core.error.Error> {
-        when (val tryResult = this.encode(buf)) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Int, io.github.kotlinmania.rustlang.core.error.Error>(tryResult.errValue()) }
-        return Result.Ok<Int, io.github.kotlinmania.rustlang.core.error.Error>(buf.size)
-    }
-
-    public override fun flush(): Result<Unit, io.github.kotlinmania.rustlang.core.error.Error> {
-        // Note(tarcieri): return an error if there's still data remaining in the buffer?
-        return Result.Ok<Unit, io.github.kotlinmania.rustlang.core.error.Error>(Unit)
-    }
+// generic by design: E selects the alphabet used for every incremental encoding operation.
+public class Encoder<E : Encoding> private constructor(
+    private val output: ByteSlice,
+    private var cursor: Int,
+    private val blockBuffer: BlockBuffer,
+    private val lineWrapper: LineWrapper?,
+    private val encoding: E,
+) {
+    private var finished: Boolean = false
 
     public companion object {
         /**
@@ -167,158 +41,290 @@ public open class Encoder<E : Encoding<Unpadded>, Unpadded>(
          *
          * Output constructed using this method is not line-wrapped.
          */
-        public fun <Unpadded, E : Encoding<Unpadded>> new(output: MutableList<UByte>): Result<Encoder<E, Unpadded>, Error> {
+        public fun <E : Encoding> new(output: ByteArray, encoding: E): EncoderResult<E> {
             if (output.isEmpty()) {
-                return Result.Err<Encoder<E, Unpadded>, Error>(InvalidLength)
+                return EncoderResult.failure(Error.InvalidLength)
             }
-            return Result.Ok<Encoder<E, Unpadded>, Error>(Encoder(output = output, position = 0, blockBuffer = BlockBuffer.default(), lineWrapper = null, encoding = Unit))
+            return EncoderResult.ok(
+                Encoder(
+                    output = output.asSlice(),
+                    cursor = 0,
+                    blockBuffer = BlockBuffer.default(),
+                    lineWrapper = null,
+                    encoding = encoding,
+                ),
+            )
         }
 
         /**
-         * Create a new encoder which writes line-wrapped output to the given byte
-         * slice.
+         * Create a new encoder which writes line-wrapped output to the given byte slice.
          *
-         * Output will be wrapped at the specified interval, using the provided
-         * line ending. Use [LineEnding.default] to use the conventional line
-         * ending for the target OS.
-         *
-         * Minimum allowed line width is 4.
+         * Minimum allowed line width is `4`.
          */
-        public fun <Unpadded, E : Encoding<Unpadded>> newWrapped(output: MutableList<UByte>, width: Int, ending: LineEnding): Result<Encoder<E, Unpadded>, Error> {
-            val encoder = when (val tryResult = Encoder.new(output)) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Encoder<E, Unpadded>, Error>(tryResult.errValue()) }
-            encoder.lineWrapper = when (val tryResult = LineWrapper.new(width, ending)) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Encoder<E, Unpadded>, Error>(tryResult.errValue()) }
-            return Result.Ok<Encoder<E, Unpadded>, Error>(encoder)
+        public fun <E : Encoding> newWrapped(
+            output: ByteArray,
+            width: Int,
+            ending: LineEnding,
+            encoding: E,
+        ): EncoderResult<E> {
+            if (output.isEmpty()) {
+                return EncoderResult.failure(Error.InvalidLength)
+            }
+            val wrapper =
+                LineWrapper.new(width, ending)
+                    ?: return EncoderResult.failure(Error.InvalidLength)
+            return EncoderResult.ok(
+                Encoder(
+                    output = output.asSlice(),
+                    cursor = 0,
+                    blockBuffer = BlockBuffer.default(),
+                    lineWrapper = wrapper,
+                    encoding = encoding,
+                ),
+            )
         }
     }
+
+    /**
+     * Encode the provided buffer as Base64, writing it to the output buffer.
+     */
+    public fun encode(input: ByteArray): OperationResult {
+        val err = encodeInput(input.asSlice())
+        return if (err != null) {
+            OperationResult.failure(err)
+        } else {
+            OperationResult.ok()
+        }
+    }
+
+    private fun encodeInput(source: ByteSlice): Error? {
+        if (finished) {
+            return Error.InvalidLength
+        }
+        var input = source
+
+        if (!blockBuffer.isEmpty()) {
+            input = processBuffer(input) ?: return Error.InvalidLength
+        }
+
+        while (input.isNotEmpty()) {
+            val inBlocks = input.size / 3
+            val outBlocks = remaining().size / 4
+            var blocks = minOf(inBlocks, outBlocks)
+
+            val wrapper = lineWrapper
+            if (wrapper != null) {
+                blocks = wrapper.wrapBlocks(blocks) ?: return Error.InvalidLength
+            }
+
+            if (blocks > 0) {
+                val len = usizeCheckedMul(blocks, 3) ?: return Error.InvalidLength
+                val inAligned = input.slice(0, len)
+                input = input.slice(len)
+                performEncode(inAligned) ?: return Error.InvalidLength
+            }
+
+            if (input.isNotEmpty()) {
+                input = processBuffer(input) ?: return Error.InvalidLength
+            }
+        }
+
+        return null
+    }
+
+    /**
+     * Get the position inside of the output buffer where the write cursor is currently located.
+     */
+    public fun position(): Int = cursor
+
+    /**
+     * Finish encoding data, returning the resulting Base64 as a [String].
+     */
+    public fun finish(): EncodeResult {
+        val finishedOut = finishWithRemaining()
+        val encoded = finishedOut.value ?: return EncodeResult.failure(checkNotNull(finishedOut.error))
+        return EncodeResult.ok(encoded.base64)
+    }
+
+    /**
+     * Finish encoding data, returning the resulting Base64 as a [String]
+     * along with the remaining space in the output buffer.
+     */
+    public fun finishWithRemaining(): FinishResult {
+        if (finished) {
+            return FinishResult.failure(Error.InvalidLength)
+        }
+        finished = true
+
+        if (!blockBuffer.isEmpty()) {
+            val bufferLen = blockBuffer.position
+            val block = blockBuffer.bytes.asSlice().slice(0, bufferLen)
+            performEncode(block) ?: return FinishResult.failure(Error.InvalidLength)
+        }
+
+        val base64Bytes = output.slice(0, cursor)
+        val remainingSlice = output.slice(cursor)
+        val text =
+            try {
+                base64Bytes.text()
+            } catch (_: CharacterCodingException) {
+                return FinishResult.failure(Error.InvalidEncoding)
+            }
+        return FinishResult.ok(EncodedOutput(text, remainingSlice))
+    }
+
+    /**
+     * Borrow the remaining data in the buffer.
+     */
+    private fun remaining(): ByteSlice = output.slice(cursor)
+
+    /**
+     * Fill the block buffer with data, consuming and encoding it when full.
+     */
+    private fun processBuffer(input: ByteSlice): ByteSlice? {
+        val rest = blockBuffer.fill(input) ?: return null
+        if (blockBuffer.isFull()) {
+            val block = blockBuffer.take()
+            performEncode(block.asSlice()) ?: return null
+        }
+        return rest
+    }
+
+    /**
+     * Perform Base64 encoding operation.
+     */
+    private fun performEncode(input: ByteSlice): Int? {
+        val encoded = encoding.encodeSlice(input, remaining()) ?: return null
+        var len = encoded.size
+
+        val wrapper = lineWrapper
+        if (wrapper != null) {
+            len = wrapper.insertNewlines(output.slice(cursor), len) ?: return null
+        }
+
+        cursor = usizeCheckedAdd(cursor, len) ?: return null
+        return len
+    }
+
+    /**
+     * Write bytes into the incremental encoder (`std::io::Write::write`).
+     */
+    public fun write(buf: ByteArray): ReadResult {
+        val err = encodeInput(buf.asSlice())
+        return if (err != null) {
+            ReadResult.failure(err)
+        } else {
+            ReadResult.ok(buf.size)
+        }
+    }
+
+    /**
+     * Flush incremental encoder state (`std::io::Write::flush`).
+     */
+    public fun flush(): OperationResult =
+        if (finished) {
+            OperationResult.failure(Error.InvalidLength)
+        } else {
+            OperationResult.ok()
+        }
 }
 
 /**
- * Base64 encode buffer for a 1-block output.
- *
- * This handles a partial block of data, i.e. data which hasn't been
+ * Encoded Base64 text together with a writable [ByteSlice] view of unused output capacity.
  */
-public open class BlockBuffer(
-    /**
-     * 3 decoded bytes to be encoded to a 4-byte Base64-encoded input.
-     */
-    public var bytes: UByteArray,
-    /**
-     * Position within the buffer.
-     */
-    public var position: Int,
-) {
-    public open fun clone(): BlockBuffer = BlockBuffer(bytes, position)
+public class EncodedOutput internal constructor(
+    public val base64: String,
+    public val remaining: ByteSlice,
+)
 
-    /**
-     * Fill the remaining space in the buffer with the input data.
-     */
-    public open fun fill(input: List<UByte>): Result<Unit, Error> {
-        var input1 = input
-        val remaining = when (val tryResult = (BlockBuffer.SIZE.checkedSub(this.position)?.let { Result.Ok<Unit, Error>(it) } ?: Result.Err<Unit, Error>(InvalidLength))) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Unit, Error>(tryResult.errValue()) }
-        val len = minOf(input1.size, remaining)
-        run { val dstTmp0 = ((this.bytes).sliceArray(this.position until this.bytes.size)); val srcTmp0 = ((input1).subList(0, len)); for (idxTmp0 in srcTmp0.indices) dstTmp0[idxTmp0] = srcTmp0[idxTmp0] }
-        this.position = when (val tryResult = (this.position.checkedAdd(len.toInt())?.let { Result.Ok(it) } ?: Result.Err(InvalidLength))) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Unit, Error>(tryResult.errValue()) }
-        input1 = ((input1).subList(len, (input1).size))
-        return Result.Ok<Unit, Error>(Unit)
+/**
+ * Base64 encode buffer for a 1-block output.
+ */
+private class BlockBuffer {
+    companion object {
+        const val SIZE: Int = 3
+
+        fun default(): BlockBuffer = BlockBuffer()
     }
 
-    /**
-     * Take the output buffer, resetting the position to 0.
-     */
-    public open fun take(): UByteArray {
-        var selfMut = this
-        check(selfMut.isFull())
-        val result = selfMut.bytes
-        selfMut = BlockBuffer.default()
+    var bytes: ByteArray = ByteArray(SIZE)
+        private set
+
+    var position: Int = 0
+        private set
+
+    fun fill(input: ByteSlice): ByteSlice? {
+        val remaining = usizeCheckedSub(SIZE, position) ?: return null
+        val len = minOf(input.size, remaining)
+        input.slice(0, len).copyTo(bytes.asSlice().slice(position))
+        position = usizeCheckedAdd(position, len) ?: return null
+        return input.slice(len)
+    }
+
+    fun take(): ByteArray {
+        check(isFull()) { "expected block buffer to be full" }
+        val result = bytes
+        bytes = ByteArray(SIZE)
+        position = 0
         return result
     }
 
-    /**
-     * Is the buffer empty?
-     */
-    public open fun isEmpty(): Boolean = this.position == 0
+    fun isEmpty(): Boolean = position == 0
 
-    /**
-     * Is the buffer full?
-     */
-    public open fun isFull(): Boolean = this.position == BlockBuffer.SIZE
-
-    public companion object {
-        /**
-         * Size of the buffer in bytes: 3-bytes of unencoded input which
-         * Base64 encode to 4-bytes of output.
-         */
-        public val SIZE: Int = 3
-    }
+    fun isFull(): Boolean = position == SIZE
 }
 
 /**
  * Helper for wrapping Base64 at a given line width.
  */
-public open class LineWrapper(
-    /**
-     * Number of bytes remaining in the current line.
-     */
-    public var remaining: Int,
-    /**
-     * Column at which Base64 should be wrapped.
-     */
-    public var width: Int,
-    /**
-     * Newline characters to use at the end of each line.
-     */
-    public var ending: LineEnding,
+private class LineWrapper private constructor(
+    private var remaining: Int,
+    private val width: Int,
+    private val ending: LineEnding,
 ) {
-    /**
-     * Wrap the number of blocks to encode near/at EOL.
-     */
-    public open fun wrapBlocks(blocks: RustMutableReference<Int>): Result<Unit, Error> {
-        val blocks1 = blocks
-        if (when (val tryResult = ((blocks1).read().checkedMul(4)?.let { Result.Ok<Unit, Error>(it) } ?: Result.Err<Unit, Error>(InvalidLength))) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Unit, Error>(tryResult.errValue()) } >= this.remaining) {
-            (blocks1).write(this.remaining / 4)
-        }
-        return Result.Ok<Unit, Error>(Unit)
-    }
-
-    /**
-     * Insert newlines into the output buffer as needed.
-     */
-    public open fun insertNewlines(buffer: MutableList<UByte>, len: RustMutableReference<Int>): Result<Unit, Error> {
-        var buffer1 = buffer
-        val len1 = len
-        var bufferLen = (len1).read()
-        if (bufferLen <= this.remaining) {
-            this.remaining = when (val tryResult = (this.remaining.checkedSub(bufferLen)?.let { Result.Ok(it) } ?: Result.Err(InvalidLength))) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Unit, Error>(tryResult.errValue()) }
-            return Result.Ok<Unit, Error>(Unit)
-        }
-        buffer1 = buffer1.subList(this.remaining, buffer1.size)
-        bufferLen = when (val tryResult = (bufferLen.checkedSub(this.remaining)?.let { Result.Ok(it) } ?: Result.Err(InvalidLength))) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Unit, Error>(tryResult.errValue()) }
-        // The `wrapBlocks` function should ensure the buffer is no larger than a Base64 block
-        check(bufferLen <= 4) { "buffer too long: $bufferLen" }
-        // Ensure space in buffer to add newlines
-        val bufferEnd = when (val tryResult = (bufferLen.checkedAdd(this.ending.len())?.let { Result.Ok<Int, Error>(it) } ?: Result.Err<Int, Error>(InvalidLength))) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Unit, Error>(tryResult.errValue()) }
-        if (bufferEnd >= buffer1.size) {
-            return Result.Err<Unit, Error>(InvalidLength)
-        }
-        // Shift the buffer contents to make space for the line ending
-        for (i in (0 until bufferLen).rev()) {
-            buffer1[when (val tryResult = (i.checkedAdd(this.ending.len())?.let { Result.Ok<Unit, Error>(it) } ?: Result.Err<Unit, Error>(InvalidLength))) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Unit, Error>(tryResult.errValue()) }] = buffer1[i]
-        }
-        run { val dstTmp1 = buffer1; val srcTmp1 = this.ending.asBytes(); for (idxTmp1 in srcTmp1.indices) dstTmp1[idxTmp1] = srcTmp1[idxTmp1] }
-        (len1).write(when (val tryResult = (((len1).read()).checkedAdd(this.ending.len())?.let { Result.Ok<Int, Error>(it) } ?: Result.Err<Int, Error>(InvalidLength))) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Unit, Error>(tryResult.errValue()) })
-        this.remaining = when (val tryResult = (this.width.checkedSub(bufferLen)?.let { Result.Ok(it) } ?: Result.Err(InvalidLength))) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Unit, Error>(tryResult.errValue()) }
-        return Result.Ok<Unit, Error>(Unit)
-    }
-
-    public companion object {
-        /**
-         * Create a new linewrapper.
-         */
-        public fun new(width: Int, ending: LineEnding): Result<LineWrapper, Error> {
+    companion object {
+        fun new(width: Int, ending: LineEnding): LineWrapper? {
             if (width < MIN_LINE_WIDTH) {
-                return Result.Err<LineWrapper, Error>(InvalidLength)
+                return null
             }
-            return Result.Ok<LineWrapper, Error>(LineWrapper(remaining = width, width = width, ending = ending))
+            return LineWrapper(remaining = width, width = width, ending = ending)
         }
+    }
+
+    fun wrapBlocks(blocks: Int): Int? {
+        val blockBytes = usizeCheckedMul(blocks, 4) ?: return null
+        return if (blockBytes >= remaining) {
+            remaining / 4
+        } else {
+            blocks
+        }
+    }
+
+    fun insertNewlines(output: ByteSlice, len: Int): Int? {
+        if (len <= remaining) {
+            remaining = usizeCheckedSub(remaining, len) ?: return null
+            return len
+        }
+
+        val buffer = output.slice(remaining)
+        val bufferLen = usizeCheckedSub(len, remaining) ?: return null
+
+        check(bufferLen <= 4) { "buffer too long: $bufferLen" }
+
+        val endingLen = ending.len()
+        val bufferEnd = usizeCheckedAdd(bufferLen, endingLen) ?: return null
+        if (bufferEnd >= buffer.size) {
+            return null
+        }
+
+        for (i in (bufferLen - 1) downTo 0) {
+            val shifted = usizeCheckedAdd(i, endingLen) ?: return null
+            buffer[shifted] = buffer[i]
+        }
+
+        ending.asBytes().asSlice().copyTo(buffer)
+        val newLen = usizeCheckedAdd(len, endingLen) ?: return null
+        remaining = usizeCheckedSub(width, bufferLen) ?: return null
+        return newLen
     }
 }

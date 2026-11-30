@@ -1,15 +1,14 @@
 // port-lint: source alphabet/shacrypt.rs
 package io.github.kotlinmania.base64ct.alphabet.shacrypt
 
-import io.github.kotlinmania.base64ct.alphabet.Alphabet
+import io.github.kotlinmania.base64ct.ByteSlice
 import io.github.kotlinmania.base64ct.alphabet.DecodeStep
 import io.github.kotlinmania.base64ct.alphabet.EncodeStep
-import kotlin.experimental.and
-import kotlin.experimental.or
+import io.github.kotlinmania.base64ct.encoding.Encoding
 
 // `crypt(3)` Base64 encoding for sha* family.
 
-public typealias Unpadded = Any
+internal typealias Unpadded = Base64ShaCrypt
 
 /**
  * `crypt(3)` Base64 encoding.
@@ -27,41 +26,54 @@ public typealias Unpadded = Any
  * 0x2e-0x39, 0x41-0x5a, 0x61-0x7a
  * ```
  */
-public open class Base64ShaCrypt : Alphabet<Base64ShaCrypt> {
-    public open fun clone(): Base64ShaCrypt = Base64ShaCrypt()
+public data object Base64ShaCrypt : Encoding {
+    override val BASE: Int = '.'.code
 
-    public companion object {
-        public val BASE: UByte = 46u.toUByte()
+    override val DECODER: List<DecodeStep> =
+        listOf(
+            DecodeStep.Range('.'.code, '9'.code, -45),
+            DecodeStep.Range('A'.code, 'Z'.code, -52),
+            DecodeStep.Range('a'.code, 'z'.code, -58),
+        )
 
-        public val DECODER: List<DecodeStep> = listOf(DecodeStep.Range(46u.toUByte()..57u.toUByte(), -45), DecodeStep.Range(65u.toUByte()..90u.toUByte(), -52), DecodeStep.Range(97u.toUByte()..122u.toUByte(), -58))
+    override val ENCODER: List<EncodeStep> =
+        listOf(
+            EncodeStep.Apply('9'.code, 7),
+            EncodeStep.Apply('Z'.code, 6),
+        )
 
-        public val ENCODER: List<EncodeStep> = listOf(EncodeStep.Apply(57u.toUByte(), 7), EncodeStep.Apply(90u.toUByte(), 6))
+    override val PADDED: Boolean = false
 
-        public val PADDED: Boolean = false
+    override val unpadded: Encoding
+        get() = this
 
-        public fun decode3bytes(src: List<UByte>, dst: MutableList<UByte>): Short {
-            check(src.size == 4)
-            check(dst.size >= 3) { "dst too short: ${dst.size}" }
-            val c0 = Base64ShaCrypt.decode6bits(src[0])
-            val c1 = Base64ShaCrypt.decode6bits(src[1])
-            val c2 = Base64ShaCrypt.decode6bits(src[2])
-            val c3 = Base64ShaCrypt.decode6bits(src[3])
-            dst[0] = (c0 or ((c1 and 0x3) shl 6)).toUByte()
-            dst[1] = ((c1 shr 2) or ((c2 and 0xF) shl 4)).toUByte()
-            dst[2] = ((c2 shr 4) or (c3 shl 2)).toUByte()
-            return (((((((((c0.toInt() or c1.toInt()).toShort()).toInt() or c2.toInt()).toShort()).toInt() or c3.toInt()).toShort()).toInt() shr 8).toShort()).toInt() and 1.toInt()).toShort()
-        }
+    override fun decode3bytes(src: ByteSlice, dst: ByteSlice): Int {
+        check(src.size == 4) { "expected 4 source bytes, got ${src.size}" }
+        check(dst.size >= 3) { "dst too short: ${dst.size}" }
 
-        public fun encode3bytes(src: List<UByte>, dst: MutableList<UByte>) {
-            check(src.size == 3)
-            check(dst.size >= 4) { "dst too short: ${dst.size}" }
-            val b0 = src[0].toShort()
-            val b1 = src[1].toShort()
-            val b2 = src[2].toShort()
-            dst[0] = Base64ShaCrypt.encode6bits((b0.toInt() and (63.toShort()).toInt()).toShort())
-            dst[1] = Base64ShaCrypt.encode6bits((((((b1.toInt() shl 2).toShort()).toInt() or ((b0.toInt() shr 6).toShort()).toInt()).toShort()).toInt() and (63.toShort()).toInt()).toShort())
-            dst[2] = Base64ShaCrypt.encode6bits((((((b2.toInt() shl 4).toShort()).toInt() or ((b1.toInt() shr 4).toShort()).toInt()).toShort()).toInt() and (63.toShort()).toInt()).toShort())
-            dst[3] = Base64ShaCrypt.encode6bits((b2.toInt() shr 2).toShort())
-        }
+        val c0 = decode6bits(src[0])
+        val c1 = decode6bits(src[1])
+        val c2 = decode6bits(src[2])
+        val c3 = decode6bits(src[3])
+
+        dst[0] = (c0 or ((c1 and 0x3) shl 6)).toByte()
+        dst[1] = ((c1 shr 2) or ((c2 and 0xF) shl 4)).toByte()
+        dst[2] = ((c2 shr 4) or (c3 shl 2)).toByte()
+
+        return ((c0 or c1 or c2 or c3) shr 8) and 1
+    }
+
+    override fun encode3bytes(src: ByteSlice, dst: ByteSlice) {
+        check(src.size == 3) { "expected 3 source bytes, got ${src.size}" }
+        check(dst.size >= 4) { "dst too short: ${dst.size}" }
+
+        val b0 = src[0].toInt() and 0xFF
+        val b1 = src[1].toInt() and 0xFF
+        val b2 = src[2].toInt() and 0xFF
+
+        dst[0] = encode6bits(b0 and 63)
+        dst[1] = encode6bits(((b1 shl 2) or (b0 shr 6)) and 63)
+        dst[2] = encode6bits(((b2 shl 4) or (b1 shr 4)) and 63)
+        dst[3] = encode6bits(b2 shr 2)
     }
 }

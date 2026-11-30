@@ -1,13 +1,13 @@
 // port-lint: source alphabet/bcrypt.rs
 package io.github.kotlinmania.base64ct.alphabet.bcrypt
 
-import io.github.kotlinmania.base64ct.alphabet.Alphabet
 import io.github.kotlinmania.base64ct.alphabet.DecodeStep
 import io.github.kotlinmania.base64ct.alphabet.EncodeStep
+import io.github.kotlinmania.base64ct.encoding.Encoding
 
 // bcrypt Base64 encoding.
 
-public typealias Unpadded = Any
+internal typealias Unpadded = Base64Bcrypt
 
 /**
  * bcrypt Base64 encoding.
@@ -17,16 +17,26 @@ public typealias Unpadded = Any
  * 0x2e-0x2f, 0x41-0x5a, 0x61-0x7a, 0x30-0x39
  * ```
  */
-public open class Base64Bcrypt : Alphabet<Base64Bcrypt> {
-    public open fun clone(): Base64Bcrypt = Base64Bcrypt()
+public data object Base64Bcrypt : Encoding {
+    override val BASE: Int = '.'.code
 
-    public companion object {
-        public val BASE: UByte = 46u.toUByte()
+    override val DECODER: List<DecodeStep> =
+        listOf(
+            DecodeStep.Range('.'.code, '/'.code, -45),
+            DecodeStep.Range('A'.code, 'Z'.code, -62),
+            DecodeStep.Range('a'.code, 'z'.code, -68),
+            DecodeStep.Range('0'.code, '9'.code, 7),
+        )
 
-        public val DECODER: List<DecodeStep> = listOf(DecodeStep.Range(46u.toUByte()..47u.toUByte(), -45), DecodeStep.Range(65u.toUByte()..90u.toUByte(), -62), DecodeStep.Range(97u.toUByte()..122u.toUByte(), -68), DecodeStep.Range(48u.toUByte()..57u.toUByte(), 7))
+    override val ENCODER: List<EncodeStep> =
+        listOf(
+            EncodeStep.Apply('/'.code, 17),
+            EncodeStep.Apply('Z'.code, 6),
+            EncodeStep.Apply('z'.code, -75),
+        )
 
-        public val ENCODER: List<EncodeStep> = listOf(EncodeStep.Apply(47u.toUByte(), 17), EncodeStep.Apply(90u.toUByte(), 6), EncodeStep.Apply(122u.toUByte(), -75))
+    override val PADDED: Boolean = false
 
-        public val PADDED: Boolean = false
-    }
+    override val unpadded: Encoding
+        get() = this
 }

@@ -1,381 +1,346 @@
 // port-lint: source encoding.rs
-@file:OptIn(ExperimentalUnsignedTypes::class)
-
 package io.github.kotlinmania.base64ct.encoding
 
+import io.github.kotlinmania.base64ct.ByteSlice
+import io.github.kotlinmania.base64ct.DecodeInPlaceResult
+import io.github.kotlinmania.base64ct.DecodeResult
+import io.github.kotlinmania.base64ct.DecodeVectorResult
+import io.github.kotlinmania.base64ct.EncodeSliceResult
 import io.github.kotlinmania.base64ct.alphabet.Alphabet
+import io.github.kotlinmania.base64ct.asSlice
 import io.github.kotlinmania.base64ct.errors.Error
 import io.github.kotlinmania.base64ct.errors.InvalidEncodingError
 import io.github.kotlinmania.base64ct.errors.InvalidLengthError
-import io.github.kotlinmania.rustlang.core.mem.AddressableArrayLocal
-import io.github.kotlinmania.rustlang.core.mem.PrimitiveArrayLayouts
-import io.github.kotlinmania.rustlang.core.mem.PrimitiveLayouts
-import io.github.kotlinmania.rustlang.core.mem.RustMutableReference
-import io.github.kotlinmania.rustlang.core.mem.get
-import io.github.kotlinmania.rustlang.core.num.checkedAdd
-import io.github.kotlinmania.rustlang.core.num.checkedMul
-import io.github.kotlinmania.rustlang.core.num.checkedSub
-import io.github.kotlinmania.rustlang.core.num.divCeil
-import io.github.kotlinmania.rustlang.core.num.saturatingSub
+import io.github.kotlinmania.base64ct.usizeCheckedAdd
+import io.github.kotlinmania.base64ct.usizeCheckedMul
+import io.github.kotlinmania.base64ct.usizeCheckedSub
+import io.github.kotlinmania.base64ct.usizeDivCeil
+import io.github.kotlinmania.base64ct.usizeSaturatingSub
 import io.github.kotlinmania.rustlang.core.num.wrappingSub
-import io.github.kotlinmania.rustlang.core.ptr.ConstPtr
-import io.github.kotlinmania.rustlang.core.ptr.MutPtr
-import io.github.kotlinmania.rustlang.core.ptr.constptr.add
-import io.github.kotlinmania.rustlang.core.ptr.constptr.asRef
-import io.github.kotlinmania.rustlang.core.ptr.constptr.len
-import io.github.kotlinmania.rustlang.core.ptr.constptr.wrappingSub
-import io.github.kotlinmania.rustlang.core.ptr.copyNonoverlapping
-import io.github.kotlinmania.rustlang.core.ptr.mutptr.add
-import io.github.kotlinmania.rustlang.core.ptr.mutptr.asRef
-import io.github.kotlinmania.rustlang.core.ptr.mutptr.len
-import io.github.kotlinmania.rustlang.core.ptr.mutptr.wrappingSub
-import io.github.kotlinmania.rustlang.core.result.Result
-import io.github.kotlinmania.rustlang.core.slice.asMutPtr
-import io.github.kotlinmania.rustlang.core.slice.asPtr
-import io.github.kotlinmania.rustlang.core.slice.len
-import io.github.kotlinmania.rustlang.core.str.len
-import kotlin.experimental.and
-import kotlin.experimental.inv
-import kotlin.experimental.or
-import kotlin.experimental.xor
 
 // Base64 encodings
 
 /**
- * Padding character
+ * Padding character `=`.
  */
-public val PAD: UByte = 61u.toUByte()
+private const val PAD: Int = '='.code
 
 /**
  * Base64 encoding trait.
  *
- * This trait must be imported to make use of any Base64 alphabet defined
- * in this crate.
+ * This interface provides encoding and decoding operations for every Base64 alphabet
+ * defined in this crate:
  *
- * The following encoding types impl this trait:
- *
- * - [Base64]: standard Base64 encoding with `=` padding.
- * - [Base64Bcrypt]: bcrypt Base64 encoding.
- * - [Base64Crypt]: `crypt(3)` Base64 encoding.
- * - [Base64Unpadded]: standard Base64 encoding *without* padding.
- * - [Base64Url]: URL-safe Base64 encoding with `=` padding.
- * - [Base64UrlUnpadded]: URL-safe Base64 encoding *without* padding.
+ * - `Base64`: standard Base64 encoding with `=` padding.
+ * - `Base64Bcrypt`: bcrypt Base64 encoding.
+ * - `Base64Crypt`: `crypt(3)` Base64 encoding.
+ * - `Base64Pbkdf2`: PBKDF2 Base64 encoding.
+ * - `Base64ShaCrypt`: `crypt(3)` SHA-family Base64 encoding.
+ * - `Base64Unpadded`: standard Base64 encoding *without* padding.
+ * - `Base64Url`: URL-safe Base64 encoding with `=` padding.
+ * - `Base64UrlUnpadded`: URL-safe Base64 encoding *without* padding.
  */
-public interface Encoding<out Unpadded> : Alphabet<Unpadded> {
+public interface Encoding : Alphabet {
+    /**
+     * Decode a Base64 byte slice into the provided destination buffer.
+     */
+    public fun decode(src: ByteArray, dst: ByteArray): DecodeResult =
+        decodeSlice(src.asSlice(), dst.asSlice())
+
     /**
      * Decode a Base64 string into the provided destination buffer.
      */
-    public fun decode(src: AsRef<List<UByte>>, dst: MutableList<UByte>): Result<List<UByte>, Error>
+    public fun decode(src: String, dst: ByteArray): DecodeResult =
+        decode(src.encodeToByteArray(), dst)
 
     /**
      * Decode a Base64 string in-place.
      *
-     * NOTE: this method does not (yet) validate that padding is well-formed,
+     * NOTE: this method does not validate that trailing padding bits are canonical
      * if the given Base64 encoding is padded.
      */
-    public fun decodeInPlace(buf: MutableList<UByte>): Result<List<UByte>, InvalidEncodingError>
+    public fun decodeInPlace(buf: ByteArray): DecodeInPlaceResult {
+        var input = buf.asSlice()
+        var err: Int
+        if (PADDED) {
+            val padding = decodePadding(input) ?: return DecodeInPlaceResult.failure(InvalidEncodingError)
+            input = input.slice(0, padding.unpaddedLen)
+            err = padding.error
+        } else {
+            err = 0
+        }
+
+        val dlen = decodedLen(input.size)
+        val fullChunks = input.size / 4
+
+        for (chunk in 0 until fullChunks) {
+            val tmpOut = ByteArray(3).asSlice()
+            err = err or decode3bytes(input.slice(4 * chunk, 4 * chunk + 4), tmpOut)
+            tmpOut.copyTo(input.slice(3 * chunk, 3 * chunk + 3))
+        }
+
+        val srcRemPos = 4 * fullChunks
+        val srcRemLen = input.size - srcRemPos
+        val dstRemPos = 3 * fullChunks
+        val dstRemLen = dlen - dstRemPos
+
+        err = err or if (srcRemLen == 0 || srcRemLen >= 2) 0 else 1
+        val tmpIn = ByteArray(4) { 'A'.code.toByte() }.asSlice()
+        input.slice(srcRemPos).copyTo(tmpIn)
+        val tmpOut = ByteArray(3).asSlice()
+        err = err or decode3bytes(tmpIn, tmpOut)
+
+        return if (err == 0) {
+            tmpOut.slice(0, dstRemLen).copyTo(input.slice(dstRemPos))
+            DecodeInPlaceResult.ok(input.slice(0, dlen))
+        } else {
+            DecodeInPlaceResult.failure(InvalidEncodingError)
+        }
+    }
 
     /**
-     * Decode a Base64 string into a byte vector.
+     * Decode a Base64 string into a newly allocated [ByteArray].
      */
-    public fun decodeVec(input: String): Result<List<UByte>, Error>
+    public fun decodeVec(input: String): DecodeVectorResult {
+        val inputBytes = input.encodeToByteArray()
+        val output = ByteArray(decodedLen(inputBytes.size))
+        val decoded = decode(inputBytes, output)
+        val slice = decoded.value ?: return DecodeVectorResult.failure(checkNotNull(decoded.error))
+        return if (slice.size <= output.size) {
+            DecodeVectorResult.ok(output.copyOf(slice.size))
+        } else {
+            DecodeVectorResult.failure(Error.InvalidLength)
+        }
+    }
 
     /**
      * Encode the input byte slice as Base64.
      *
-     * Writes the result into the provided destination slice, returning an
-     * ASCII-encoded Base64 string value.
+     * Writes the result into the provided destination buffer, returning an
+     * ASCII-encoded Base64 [String].
      */
-    public fun encode(src: List<UByte>, dst: MutableList<UByte>): Result<String, InvalidLengthError>
+    public fun encode(src: ByteArray, dst: ByteArray): EncodeSliceResult {
+        val encoded =
+            encodeSlice(src.asSlice(), dst.asSlice())
+                ?: return EncodeSliceResult.failure(InvalidLengthError)
+        return EncodeSliceResult.ok(encoded.text())
+    }
 
     /**
      * Encode input byte slice into a [String] containing Base64.
      *
-     * # Panics
-     * If `input` length is greater than `Int.MAX / 4`.
+     * Throws [IllegalStateException] if `input` length exceeds `Int.MAX_VALUE / 4`.
      */
-    public fun encodeString(input: List<UByte>): String
+    public fun encodeString(input: ByteArray): String {
+        val elen = encodedLenInner(input.size, PADDED) ?: error("input is too big")
+        val dst = ByteArray(elen)
+        val res = encode(input, dst).unwrap()
+        check(elen == res.length) { "encoded length mismatch" }
+        return res
+    }
 
     /**
      * Get the length of Base64 produced by encoding the given bytes.
      *
-     * WARNING: this function will return `0` for lengths greater than `Int.MAX / 4`!
+     * WARNING: this function will return `0` for lengths greater than `Int.MAX_VALUE / 4`!
      */
-    public fun encodedLen(bytes: List<UByte>): Int
+    public fun encodedLen(bytes: ByteArray): Int = encodedLenInner(bytes.size, PADDED) ?: 0
 }
 
-public fun <Unpadded, T : Alphabet<Unpadded>> encodingDecodeT(src: AsRef<List<UByte>>, dst: MutableList<UByte>): Result<List<UByte>, Error> {
-    var (srcUnpadded, err) =
-        if (this.PADDED) {
-            val (unpaddedLen, e) = when (val tryResult = decodePadding(src.asRef())) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<List<UByte>, Error>(tryResult.errValue()) }
-            Pair(src.asRef()[0 until unpaddedLen], e)
-        } else {
-            Pair(src.asRef(), 0)
-        }
-    val dlen = decodedLen(srcUnpadded.len())
+internal class DecodedPadding(
+    val unpaddedLen: Int,
+    val error: Int,
+)
+
+internal fun Encoding.decodeSlice(src: ByteSlice, dst: ByteSlice): DecodeResult {
+    val srcUnpadded: ByteSlice
+    var err: Int
+    if (PADDED) {
+        val padding = decodePadding(src) ?: return DecodeResult.failure(Error.InvalidEncoding)
+        srcUnpadded = src.slice(0, padding.unpaddedLen)
+        err = padding.error
+    } else {
+        srcUnpadded = src
+        err = 0
+    }
+
+    val dlen = decodedLen(srcUnpadded.size)
     if (dlen > dst.size) {
-        return Result.Err<List<UByte>, Error>(Error.InvalidLength)
+        return DecodeResult.failure(Error.InvalidLength)
     }
-    val dst1 = dst.subList(0, dlen)
-    val srcChunks = srcUnpadded.chunksExact(4)
-    val dstChunks = dst1.chunksExactMut(3)
-    for ((s, d) in ((srcChunks).zip(dstChunks))) {
-        err = err or decode3bytes(s, d)
-    }
-    val srcRem = srcChunks.remainder()
-    val dstRem = dstChunks.intoRemainder()
-    err = err or ((if (!(srcRem.isEmpty() || srcRem.len() >= 2)) 1 else 0).toShort())
-    val tmpOut = UByteArray(3) { 0u.toUByte() }
-    val tmpIn = UByteArray(4) { 65u.toUByte() }
-    run { val dstTmp0 = tmpIn; val srcTmp0 = srcRem; for (idxTmp0 in srcTmp0.indices) dstTmp0[idxTmp0] = srcTmp0[idxTmp0] }
-    err = err or decode3bytes(tmpIn, tmpOut)
-    dstRem.copyFromSlice(((tmpOut).sliceArray(0 until dstRem.len())))
-    return if (err == 0.toShort()) {
-        when (val tryResult = validateLastBlock<T>(src.asRef(), dst1)) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<List<UByte>, Error>(tryResult.errValue()) }
-        Result.Ok<List<UByte>, Error>(dst1)
-    } else {
-        Result.Err<List<UByte>, Error>(Error.InvalidEncoding)
-    }
-}
 
-// Note(tarcieri): explicitly checked/wrapped arithmetic
-public fun <Unpadded, T : Alphabet<Unpadded>> encodingDecodeInPlaceT(buf: MutableList<UByte>): Result<List<UByte>, InvalidEncodingError> {
-    var buf1 = buf
-    // Note: eliminate unchecked code when LLVM12 is stable
-    // See: https://github.com/rust-lang/rust/issues/80963
-    var err =
-        if (this.PADDED) {
-            val (unpaddedLen, e) = when (val tryResult = decodePadding(buf1)) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<List<UByte>, InvalidEncodingError>(tryResult.errValue()) }
-            buf1 = buf1.subList(0, unpaddedLen)
-            e
-        } else {
-            0
-        }
-    val dlen = decodedLen(buf1.size)
-    val fullChunks = buf1.size / 4
+    val dstBounded = dst.slice(0, dlen)
+    val fullChunks = srcUnpadded.size / 4
+
     for (chunk in 0 until fullChunks) {
-        // SAFETY: `p3` and `p4` point inside `buf`, while they may overlap,
-        // read and write are clearly separated from each other and done via
-        // raw pointers.
-        run {
-            check(3 * chunk + 3 <= buf1.size)
-            check(4 * chunk + 4 <= buf1.size)
-            val p3 = (buf1.asMutPtr().add((3 * chunk).toInt(), PrimitiveLayouts.U8)).let { ptrSrc -> MutPtr(ptrSrc.rawAddress, ptrSrc.rawMeta) }
-            val p4 = (buf1.asPtr().add((4 * chunk).toInt(), PrimitiveLayouts.U8)).let { ptrSrc -> ConstPtr(ptrSrc.rawAddress, ptrSrc.rawMeta) }
-            val tmpOut = UByteArray(3) { 0u.toUByte() }
-            err = err or decode3bytes((PrimitiveArrayLayouts.uByteArray((4).toInt())).readNative((p4).rawAddress), tmpOut)
-            (PrimitiveArrayLayouts.uByteArray((3).toInt())).writeNative((p3).rawAddress, tmpOut)
-        }
+        err = err or
+            decode3bytes(
+                srcUnpadded.slice(chunk * 4, chunk * 4 + 4),
+                dstBounded.slice(chunk * 3, chunk * 3 + 3),
+            )
     }
-    val srcRemPos = 4 * fullChunks
-    val srcRemLen = buf1.size - srcRemPos
-    val dstRemPos = 3 * fullChunks
-    val dstRemLen = dlen - dstRemPos
-    err = err or ((if (!(srcRemLen == 0 || srcRemLen >= 2)) 1 else 0).toShort())
-    val tmpIn = UByteArray(4) { 65u.toUByte() }
-    run { val dstTmp1 = tmpIn; val srcTmp1 = ((buf1).subList(srcRemPos, (buf1).size)); for (idxTmp1 in srcTmp1.indices) dstTmp1[idxTmp1] = srcTmp1[idxTmp1] }
-    val localStorageL146C8 = AddressableArrayLocal.fromUByteArray(UByteArray(3) { 0u.toUByte() })
-    var tmpOut1 by localStorageL146C8
-    err = err or decode3bytes(tmpIn, RustMutableReference(localStorageL146C8.asMutPtr(), localStorageL146C8.layout))
-    return if (err == 0.toShort()) {
-        // SAFETY: `dstRemLen` is always smaller than 4, so we don't
-        // read outside of `tmpOut`, write and the final slicing never go
-        // outside of `buf`.
-        run {
-            check(dstRemPos + dstRemLen <= buf1.size)
-            check(dstRemLen <= tmpOut1.size)
-            check(dlen <= buf1.size)
-            copyNonoverlapping(localStorageL146C8.elementConstPtr(0), buf1.asMutPtr().add(dstRemPos, PrimitiveLayouts.U8), dstRemLen, typeLayoutT = PrimitiveLayouts.U8)
-            Result.Ok<List<UByte>, InvalidEncodingError>(buf1.getUnchecked(0 until dlen))
+
+    val srcRem = srcUnpadded.slice(fullChunks * 4)
+    val dstRem = dstBounded.slice(fullChunks * 3)
+
+    err = err or if (srcRem.isEmpty() || srcRem.size >= 2) 0 else 1
+    val tmpOut = ByteArray(3).asSlice()
+    val tmpIn = ByteArray(4) { 'A'.code.toByte() }.asSlice()
+    srcRem.copyTo(tmpIn)
+    err = err or decode3bytes(tmpIn, tmpOut)
+    tmpOut.slice(0, dstRem.size).copyTo(dstRem)
+
+    return if (err == 0) {
+        val validationError = validateLastBlock(src, dstBounded)
+        if (validationError != null) {
+            DecodeResult.failure(validationError)
+        } else {
+            DecodeResult.ok(dstBounded)
         }
     } else {
-        Result.Err<List<UByte>, InvalidEncodingError>(InvalidEncodingError)
+        DecodeResult.failure(Error.InvalidEncoding)
     }
 }
 
-public fun <Unpadded, T : Alphabet<Unpadded>> encodingDecodeVecT(input: String): Result<List<UByte>, Error> {
-    val output = MutableList(decodedLen(input.length)) { 0u.toUByte() }
-    val len = when (val tryResult = decode(input, output)) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<List<UByte>, Error>(tryResult.errValue()) }.len()
-    return if (len <= output.size) {
-        output.truncate(len)
-        Result.Ok<List<UByte>, Error>(output)
-    } else {
-        Result.Err<List<UByte>, Error>(Error.InvalidLength)
-    }
-}
-
-public fun <Unpadded, T : Alphabet<Unpadded>> encodingEncodeT(src: List<UByte>, dst: MutableList<UByte>): Result<String, InvalidLengthError> {
-    val elen =
-        when (val matchVal = encodedLenInner(src.size, this.PADDED)) {
-            null -> { return Result.Err<String, InvalidLengthError>(InvalidLengthError) }
-            else -> {
-                val v = matchVal
-                v
-            }
-        }
+internal fun Encoding.encodeSlice(src: ByteSlice, dst: ByteSlice): ByteSlice? {
+    val elen = encodedLenInner(src.size, PADDED) ?: return null
     if (elen > dst.size) {
-        return Result.Err<String, InvalidLengthError>(InvalidLengthError)
+        return null
     }
-    val dst1 = dst.subList(0, elen)
-    val srcChunks = src.chunksExact(3)
-    val dstChunks = dst1.chunksExactMut(4)
-    for ((s, d) in ((srcChunks).zip(dstChunks))) {
-        encode3bytes(s, d)
+
+    val dstBounded = dst.slice(0, elen)
+    val fullChunks = src.size / 3
+
+    for (chunk in 0 until fullChunks) {
+        encode3bytes(
+            src.slice(chunk * 3, chunk * 3 + 3),
+            dstBounded.slice(chunk * 4, chunk * 4 + 4),
+        )
     }
-    val srcRem = srcChunks.remainder()
-    if (this.PADDED) {
-        when (val matchVal1 = dstChunks.next()) {
-            null -> {}
-            else -> {
-                val dstRem = matchVal1
-                val tmp = UByteArray(3) { 0u.toUByte() }
-                run { val dstTmp2 = tmp; val srcTmp2 = srcRem; for (idxTmp2 in srcTmp2.indices) dstTmp2[idxTmp2] = srcTmp2[idxTmp2] }
-                encode3bytes(tmp, dstRem)
-                val flag = srcRem.len() == 1
-                val mask = (flag.toUByte()).wrappingSub(1u.toUByte())
-                dstRem[2] = (dstRem[2] and mask) or (PAD and mask.inv())
-                dstRem[3] = PAD
-            }
+
+    val srcRem = src.slice(fullChunks * 3)
+    val dstRem = dstBounded.slice(fullChunks * 4)
+
+    if (PADDED) {
+        if (dstRem.isNotEmpty()) {
+            val tmp = ByteArray(3).asSlice()
+            srcRem.copyTo(tmp)
+            encode3bytes(tmp, dstRem)
+
+            val flag: Byte = if (srcRem.size == 1) 1 else 0
+            val mask = flag.wrappingSub(1.toByte()).toInt() and 0xFF
+            dstRem[2] = ((dstRem[2].toInt() and mask) or (PAD and mask.inv())).toByte()
+            dstRem[3] = PAD.toByte()
         }
     } else {
-        val dstRem1 = dstChunks.intoRemainder()
-        val tmpIn = UByteArray(3) { 0u.toUByte() }
-        val tmpOut = UByteArray(4) { 0u.toUByte() }
-        run { val dstTmp3 = tmpIn; val srcTmp3 = srcRem; for (idxTmp3 in srcTmp3.indices) dstTmp3[idxTmp3] = srcTmp3[idxTmp3] }
+        val tmpIn = ByteArray(3).asSlice()
+        val tmpOut = ByteArray(4).asSlice()
+        srcRem.copyTo(tmpIn)
         encode3bytes(tmpIn, tmpOut)
-        dstRem1.copyFromSlice(((tmpOut).sliceArray(0 until dstRem1.len())))
+        tmpOut.slice(0, dstRem.size).copyTo(dstRem)
     }
-    check(String.fromUtf8(dst1).isOk())
-    // SAFETY: values written by `encode3bytes` are valid one-byte UTF-8 chars
-    return Result.Ok<String, InvalidLengthError>(String.fromUtf8Unchecked(dst1))
-}
 
-public fun <Unpadded, T : Alphabet<Unpadded>> encodingEncodeStringT(input: List<UByte>): String {
-    val elen = (encodedLenInner(input.size, this.PADDED) ?: error("input is too big"))
-    val dst = MutableList(elen) { 0u.toUByte() }
-    val res = encode(input, dst).expect("encoding error")
-    check(elen == res.len())
-    check(String.fromUtf8(dst).isOk())
-    // SAFETY: `dst` is fully written and contains only valid one-byte UTF-8 chars
-    return String.fromUtf8Unchecked(dst)
+    return dstBounded
 }
-
-public fun <Unpadded, T : Alphabet<Unpadded>> encodingEncodedLenT(bytes: List<UByte>): Int = (encodedLenInner(bytes.size, this.PADDED) ?: 0)
 
 /**
- * Validate padding is of the expected length compute unpadded length.
+ * Validate padding is of the expected length and compute unpadded length.
  *
- * Note that this method does not explicitly check that the padded data
- * is valid in and of itself: that is performed by `validateLastBlock` as a
- * final step.
- *
- * Returns length-related errors eagerly as a [Result], and data-dependent
- * errors (i.e. malformed padding bytes) as `Short` to be combined with other
- * encoding-related errors prior to branching.
+ * Returns `null` on length-related errors ([InvalidEncodingError]), and data-dependent
+ * malformed padding bits as [DecodedPadding.error] to be combined prior to branching.
  */
-public fun decodePadding(input: List<UByte>): Result<Pair<Int, Short>, InvalidEncodingError> {
+internal fun decodePadding(input: ByteSlice): DecodedPadding? {
     if (input.size % 4 != 0) {
-        return Result.Err<Pair<Int, Short>, InvalidEncodingError>(InvalidEncodingError)
+        return null
     }
+
     val unpaddedLen =
-        when {
-            input.size >= 2 -> {
-                val b0 = input[input.size - 2]
-                val b1 = input[input.size - 1]
-                when (val tryResult = (isPadCt(b0).checkedAdd(isPadCt(b1))?.let({ len -> len.tryInto().ok() })?.let({ len -> input.size.checkedSub(len.toInt()) })?.let { Result.Ok<Int, InvalidEncodingError>(it) } ?: Result.Err<Int, InvalidEncodingError>(InvalidEncodingError))) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Pair<Int, Short>, InvalidEncodingError>(tryResult.errValue()) }
-            }
-            else -> input.size
+        if (input.size >= 2) {
+            val b0 = input[input.size - 2]
+            val b1 = input[input.size - 1]
+            val padCount = usizeCheckedAdd(isPadCt(b0), isPadCt(b1)) ?: return null
+            usizeCheckedSub(input.size, padCount) ?: return null
+        } else {
+            input.size
         }
-    val paddingLen = when (val tryResult = (input.size.checkedSub(unpaddedLen.toInt())?.let { Result.Ok<Int, InvalidEncodingError>(it) } ?: Result.Err<Int, InvalidEncodingError>(InvalidEncodingError))) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Pair<Int, Short>, InvalidEncodingError>(tryResult.errValue()) }
+
+    val paddingLen = usizeCheckedSub(input.size, unpaddedLen) ?: return null
+
     val err =
         when {
-            input.size >= 1 && paddingLen == 1 -> {
-                val b01 = input[input.size - 1]
-                (isPadCt(b01).toInt() xor (1.toShort()).toInt()).toShort()
-            }
-            input.size >= 2 && paddingLen == 2 -> {
-                val b02 = input[input.size - 2]
-                val b11 = input[input.size - 1]
-                (((isPadCt(b02).toInt() and isPadCt(b11).toInt()).toShort()).toInt() xor (1.toShort()).toInt()).toShort()
-            }
-            else -> {
-                if (paddingLen == 0) {
-                    0
-                } else {
-                    return Result.Err<Pair<Int, Short>, InvalidEncodingError>(InvalidEncodingError)
-                }
-            }
+            input.size >= 1 && paddingLen == 1 -> isPadCt(input[input.size - 1]) xor 1
+            input.size >= 2 && paddingLen == 2 ->
+                (isPadCt(input[input.size - 2]) and isPadCt(input[input.size - 1])) xor 1
+
+            paddingLen == 0 -> 0
+            else -> return null
         }
-    return Result.Ok<Pair<Int, Short>, InvalidEncodingError>(Pair(unpaddedLen, err))
+
+    return DecodedPadding(unpaddedLen, err)
 }
 
 /**
- * Validate that the last block of the decoded data round-trips back to the
- * encoded data.
+ * Validate that the last block of the decoded data round-trips back to the encoded data.
  */
-public fun <Unpadded, T : Alphabet<Unpadded>> validateLastBlock(encoded: List<UByte>, decoded: List<UByte>, encodeTFn: (*, UByteArray) -> Any?): Result<Unit, Error> {
-    // Note(tarcieri): explicitly checked/wrapped arithmetic
-    fun lastBlockStart(bytes: List<UByte>, blockSize: Int): Int = (bytes.size.saturatingSub(1) / blockSize) * blockSize
+internal fun Encoding.validateLastBlock(encoded: ByteSlice, decoded: ByteSlice): Error? {
     if (encoded.isEmpty() && decoded.isEmpty()) {
-        return Result.Ok<Unit, Error>(Unit)
+        return null
     }
-    val encBlock = when (val tryResult = (encoded.get(lastBlockStart(encoded, 4) until Int.MAX_VALUE)?.let { Result.Ok<Unit, Error>(it) } ?: Result.Err<Unit, Error>(Error.InvalidEncoding))) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Unit, Error>(tryResult.errValue()) }
-    val decBlock = when (val tryResult = (decoded.get(lastBlockStart(decoded, 3) until Int.MAX_VALUE)?.let { Result.Ok<Unit, Error>(it) } ?: Result.Err<Unit, Error>(Error.InvalidEncoding))) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Unit, Error>(tryResult.errValue()) }
-    // Round-trip encode the decoded block
-    val buf = UByteArray(4) { 0u.toUByte() }
-    val block = when (val tryResult = encodeTFn(decBlock, buf)) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Unit, Error>(tryResult.errValue()) }
-    // Non-short-circuiting comparison of padding
-    // Note(tarcieri): better constant-time mechanisms (e.g. `subtle`)?
-    return if ((block.encodeToByteArray().map { it.toUByte() }.zip(encBlock.iter())).fold(0, { acc, (a, b) -> acc or (a xor b) }) == 0) {
-        Result.Ok<Unit, Error>(Unit)
+
+    fun lastBlockStart(bytes: ByteSlice, blockSize: Int): Int =
+        (usizeSaturatingSub(bytes.size, 1) / blockSize) * blockSize
+
+    val encBlock = encoded.sliceOrNull(lastBlockStart(encoded, 4)) ?: return Error.InvalidEncoding
+    val decBlock = decoded.sliceOrNull(lastBlockStart(decoded, 3)) ?: return Error.InvalidEncoding
+
+    val block = encodeSlice(decBlock, ByteArray(4).asSlice()) ?: return Error.InvalidLength
+
+    var diff = 0
+    val compareLen = minOf(block.size, encBlock.size)
+    for (i in 0 until compareLen) {
+        diff = diff or ((block[i].toInt() and 0xFF) xor (encBlock[i].toInt() and 0xFF))
+    }
+
+    return if (diff == 0 && block.size == encBlock.size) {
+        null
     } else {
-        Result.Err<Unit, Error>(Error.InvalidEncoding)
+        Error.InvalidEncoding
     }
 }
 
-// Note(tarcieri): explicitly checked/wrapped arithmetic
-
 /**
- * Get the length of the output from decoding the provided *unpadded*
- * Base64-encoded input.
- *
- * Note that this function does not fully validate the Base64 is well-formed
- * and may return incorrect results for malformed Base64.
+ * Get the length of the output from decoding the provided *unpadded* Base64-encoded input.
  */
-public fun decodedLen(inputLen: Int): Int {
-    // overflow-proof computation of `(3 * n) / 4`
+internal fun decodedLen(inputLen: Int): Int {
     val k = inputLen / 4
     val l = inputLen - 4 * k
     return 3 * k + (3 * l) / 4
 }
 
-// Note(tarcieri): explicitly checked/wrapped arithmetic
-
 /**
- * Branchless match that a given byte is the `PAD` character
+ * Branchless match that a given byte is the [PAD] character.
  */
-public fun isPadCt(input: UByte): Short = (((((((PAD.toShort() - 1) - input.toShort()).toInt() and (input.toShort() - (PAD.toShort() + 1)).toInt()).toShort()).toInt() shr 8).toShort()).toInt() and (1.toShort()).toInt()).toShort()
+internal fun isPadCt(input: Byte): Int {
+    val value = input.toInt() and 0xFF
+    return ((((PAD - 1) - value) and (value - (PAD + 1))) shr 8) and 1
+}
 
 /**
  * Compute the encoded length for an `n`-byte input and whether the output is `padded`.
  */
-public fun encodedLenInner(n: Int, padded: Boolean): Int? =
-    run {
-        val matchVal = n.divCeil(3).checkedMul(4)
-        when {
-            matchVal != null && padded -> {
-                val len = matchVal
-                len
+internal fun encodedLenInner(n: Int, padded: Boolean): Int? {
+    if (n < 0) return null
+    val len = usizeCheckedMul(usizeDivCeil(n, 3), 4) ?: return null
+    return if (padded) {
+        len
+    } else {
+        val rem = n % 3
+        val unpaddedTrim =
+            if (rem == 0) {
+                0
+            } else {
+                usizeCheckedSub(3, rem) ?: error("should be in range")
             }
-            matchVal != null -> {
-                val len1 = matchVal
-                val rem = n % 3
-                len1.checkedSub(if (rem == 0) {
-                    0
-                } else {
-                    (3.checkedSub(rem) ?: error("should be in range"))
-                })
-            }
-            else -> null
-        }
+        usizeCheckedSub(len, unpaddedTrim)
     }
+}

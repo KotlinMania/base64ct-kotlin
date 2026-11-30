@@ -1,92 +1,89 @@
 // port-lint: source errors.rs
 package io.github.kotlinmania.base64ct.errors
 
-import io.github.kotlinmania.rustlang.core.result.Result
+import io.github.kotlinmania.rustlang.core.fmt.DebugStruct
+import io.github.kotlinmania.rustlang.core.str.error.Utf8Error
 
 // Error types
 
-public val INVALID_ENCODING_MSG: String = "invalid Base64 encoding"
-
-public val INVALID_LENGTH_MSG: String = "invalid Base64 length"
+internal const val INVALID_ENCODING_MSG: String = "invalid Base64 encoding"
+internal const val INVALID_LENGTH_MSG: String = "invalid Base64 length"
 
 /**
  * Insufficient output buffer length.
  */
-public open class InvalidLengthError : Error {
-    public open fun clone(): InvalidLengthError = InvalidLengthError()
+public data object InvalidLengthError {
+    override fun toString(): String = INVALID_LENGTH_MSG
 
-    public open fun fmt(f: StringBuilder): Result<Unit, Unit> = run { f.append(INVALID_LENGTH_MSG); Result.Ok<Unit, Unit>(Unit) }
+    public fun fmt(): String = INVALID_LENGTH_MSG
 
-    public companion object
+    public fun fmt(f: StringBuilder): StringBuilder = f.append(INVALID_LENGTH_MSG)
+
+    public fun debugFmt(f: StringBuilder) {
+        DebugStruct(f, "InvalidLengthError").finish()
+    }
+
+    public fun toError(): Error = Error.InvalidLength
 }
 
 /**
  * Invalid encoding of provided Base64 string.
  */
-public open class InvalidEncodingError : Error {
-    public open fun clone(): InvalidEncodingError = InvalidEncodingError()
+public data object InvalidEncodingError {
+    override fun toString(): String = INVALID_ENCODING_MSG
 
-    public open fun fmt(f: StringBuilder): Result<Unit, Unit> = run { f.append(INVALID_ENCODING_MSG); Result.Ok<Unit, Unit>(Unit) }
+    public fun fmt(): String = INVALID_ENCODING_MSG
 
-    public companion object
+    public fun fmt(f: StringBuilder): StringBuilder = f.append(INVALID_ENCODING_MSG)
+
+    public fun debugFmt(f: StringBuilder) {
+        DebugStruct(f, "InvalidEncodingError").finish()
+    }
+
+    public fun toError(): Error = Error.InvalidEncoding
 }
 
 /**
  * Generic error, union of [InvalidLengthError] and [InvalidEncodingError].
  */
-public sealed class Error {
+public enum class Error {
     /**
      * Invalid encoding of provided Base64 string.
      */
-    public data object InvalidEncoding : Error()
+    InvalidEncoding,
+
     /**
      * Insufficient output buffer length.
      */
-    public data object InvalidLength : Error()
+    InvalidLength,
+    ;
 
-    public fun rustEquals(other: Error): Boolean = this == other
-
-    private fun kmDiscriminant(): Int =
+    override fun toString(): String =
         when (this) {
-        InvalidEncoding -> 0
-        InvalidLength -> 1
+            InvalidEncoding -> INVALID_ENCODING_MSG
+            InvalidLength -> INVALID_LENGTH_MSG
         }
 
-    public fun toByte(): Byte = kmDiscriminant().toByte()
+    public fun fmt(): String = toString()
 
-    public fun toUByte(): UByte = kmDiscriminant().toUByte()
-
-    public fun toShort(): Short = kmDiscriminant().toShort()
-
-    public fun toUShort(): UShort = kmDiscriminant().toUShort()
-
-    public fun toInt(): Int = kmDiscriminant()
-
-    public fun toUInt(): UInt = kmDiscriminant().toUInt()
-
-    public fun toLong(): Long = kmDiscriminant().toLong()
-
-    public fun toULong(): ULong = kmDiscriminant().toULong()
-
-    public open fun fmt(f: StringBuilder): Result<Unit, Unit> {
+    public fun fmt(f: StringBuilder): StringBuilder {
         val s =
             when (this) {
-                Error.InvalidEncoding -> INVALID_ENCODING_MSG
-                Error.InvalidLength -> INVALID_LENGTH_MSG
+                InvalidEncoding -> INVALID_ENCODING_MSG
+                InvalidLength -> INVALID_LENGTH_MSG
             }
-        return run { f.append(s); Result.Ok<Unit, Unit>(Unit) }
+        return f.append(s)
+    }
+
+    public fun debugFmt(f: StringBuilder) {
+        DebugStruct(f, name).finish()
     }
 
     public companion object {
-        public fun from(arg0: InvalidEncodingError): Error = Error.InvalidEncoding
+        public fun from(error: InvalidEncodingError): Error = InvalidEncoding
 
-        public fun from(arg0: InvalidLengthError): Error = Error.InvalidLength
+        public fun from(error: InvalidLengthError): Error = InvalidLength
 
-        public fun from(arg0: Utf8Error): Error = Error.InvalidEncoding
+        internal fun fromUtf8Error(error: Utf8Error): Error = InvalidEncoding
     }
-}
-
-public fun fromError(err: Error): Error {
-    // Note(tarcieri): better customize `ErrorKind`?
-    return Error.new(ErrorKind.InvalidData, err)
 }
