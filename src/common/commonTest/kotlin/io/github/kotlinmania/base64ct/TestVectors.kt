@@ -1,26 +1,36 @@
-// port-lint: tests src/test_vectors.rs
+// port-lint: source test_vectors.rs
 package io.github.kotlinmania.base64ct
 
-internal const val PADDED_BASE64 = "AAAAE2VjZHNhLXNoYTItbmlzdHAyNTYAAAAIbmlzdHAyNTYAAABBBHwf2HMM5TRXvo2SQJjsNkiDD5KqiiNjrGVv3UUh+mMT5RHxiRtOnlqvjhQtBq0VpmpCV/PwUdhOig4vkbqAcEc="
-internal val PADDED_BIN =
+/** Padded Base64-encoded example. */
+internal const val PADDED_BASE64: String =
+    "AAAAE2VjZHNhLXNoYTItbmlzdHAyNTYAAAAIbmlzdHAyNTYAAABBBHwf2HMM5TRXvo2SQJjsNkiDD5KqiiNjrGVv3UUh+mMT5RHxiRtOnlqvjhQtBq0VpmpCV/PwUdhOig4vkbqAcEc="
+
+internal val PADDED_BIN: ByteArray =
     hex(
         "0000001365636473612d736861322d6e69737470323536000000086e69737470323536" +
             "00000041047c1fd8730ce53457be8d924098ec3648830f92aa8a2363ac656fdd4521fa" +
             "6313e511f1891b4e9e5aaf8e142d06ad15a66a4257f3f051d84e8a0e2f91ba807047",
     )
-internal const val UNPADDED_BASE64 = "AAAAC3NzaC1lZDI1NTE5AAAAILM+rvN+ot98qgEN796jTiQfZfG1KaT0PtFDJ/XFSqti"
-internal val UNPADDED_BIN =
+
+/** Unpadded Base64-encoded example. */
+internal const val UNPADDED_BASE64: String =
+    "AAAAC3NzaC1lZDI1NTE5AAAAILM+rvN+ot98qgEN796jTiQfZfG1KaT0PtFDJ/XFSqti"
+
+internal val UNPADDED_BIN: ByteArray =
     hex(
         "0000000b7373682d6564323535313900000020b33eaef37ea2df7caa010defdea34e241f" +
             "65f1b529a4f43ed14327f5c54aab62",
     )
-internal const val MULTILINE_PADDED_BASE64 =
+
+/** Padded multi-line Base64 example (Ed25519 SSH key fixture). */
+internal const val MULTILINE_PADDED_BASE64: String =
     "b3BlbnNzaC1rZXktdjEAAAAABG5vbmUAAAAEbm9uZQAAAAAAAAABAAAAMwAAAAtzc2gtZW\n" +
         "QyNTUxOQAAACCzPq7zfqLffKoBDe/eo04kH2XxtSmk9D7RQyf1xUqrYgAAAJgAIAxdACAM\n" +
         "XQAAAAtzc2gtZWQyNTUxOQAAACCzPq7zfqLffKoBDe/eo04kH2XxtSmk9D7RQyf1xUqrYg\n" +
         "AAAEC2BsIi0QwW2uFscKTUUXNHLsYX4FxlaSDSblbAj7WR7bM+rvN+ot98qgEN796jTiQf\n" +
         "ZfG1KaT0PtFDJ/XFSqtiAAAAEHVzZXJAZXhhbXBsZS5jb20BAgMEBQ=="
-internal val MULTILINE_PADDED_BIN =
+
+internal val MULTILINE_PADDED_BIN: ByteArray =
     hex(
         "6f70656e7373682d6b65792d763100000000046e6f6e65000000046e6f6e6500000000" +
             "00000001000000330000000b7373682d6564323535313900000020b33eaef37ea2df7c" +
@@ -31,7 +41,9 @@ internal val MULTILINE_PADDED_BIN =
             "65f1b529a4f43ed14327f5c54aab620000001075736572406578616d706c652e636f6d" +
             "0102030405",
     )
-internal const val MULTILINE_UNPADDED_BASE64 =
+
+/** Unpadded multi-line Base64 example (ECDSA P-256 SSH key fixture). */
+internal const val MULTILINE_UNPADDED_BASE64: String =
     "b3BlbnNzaC1rZXktdjEAAAAABG5vbmUAAAAEbm9uZQAAAAAAAAABAAAAaAAAABNlY2RzYS\n" +
         "1zaGEyLW5pc3RwMjU2AAAACG5pc3RwMjU2AAAAQQR8H9hzDOU0V76NkkCY7DZIgw+Sqooj\n" +
         "Y6xlb91FIfpjE+UR8YkbTp5ar44ULQatFaZqQlfz8FHYTooOL5G6gHBHAAAAsB8RBhUfEQ\n" +
@@ -39,7 +51,8 @@ internal const val MULTILINE_UNPADDED_BASE64 =
         "QJjsNkiDD5KqiiNjrGVv3UUh+mMT5RHxiRtOnlqvjhQtBq0VpmpCV/PwUdhOig4vkbqAcE\n" +
         "cAAAAhAMp4pkd0v643EjIkk38DmJYBiXB6ygqGRc60NZxCO6B5AAAAEHVzZXJAZXhhbXBs\n" +
         "ZS5jb20BAgMEBQYH"
-internal val MULTILINE_UNPADDED_BIN =
+
+internal val MULTILINE_UNPADDED_BIN: ByteArray =
     hex(
         "6f70656e7373682d6b65792d763100000000046e6f6e65000000046e6f6e6500000000" +
             "00000001000000680000001365636473612d736861322d6e6973747032353600000008" +

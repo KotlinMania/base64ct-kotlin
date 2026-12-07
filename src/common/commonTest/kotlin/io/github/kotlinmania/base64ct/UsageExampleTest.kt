@@ -6,19 +6,32 @@ import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
 import kotlin.test.assertTrue
 
+/**
+ *Crate-root rustdoc examples from `tmp/base64ct/src/lib.rs`.
+ */
 class UsageExampleTest {
-    @Test fun allocatingExample() {
+    @Test
+    fun allocatingExample() {
         val bytes = "example bytestring!".encodeToByteArray()
         val encoded = Base64.encodeString(bytes)
         assertEquals("ZXhhbXBsZSBieXRlc3RyaW5nIQ==", encoded)
-        assertContentEquals(bytes, Base64.decodeVec(encoded).success())
+
+        val decoded = Base64.decodeVec(encoded).unwrap()
+        assertContentEquals(bytes, decoded)
     }
 
-    @Test fun callerProvidedBufferExample() {
+    @Test
+    fun heaplessCallerProvidedBufferExample() {
+        val bufSize = 128
         val bytes = "example bytestring!".encodeToByteArray()
-        assertTrue(Base64.encodedLen(bytes) <= 128)
-        val encoded = Base64.encode(bytes, ByteArray(128)).success()
+        assertTrue(Base64.encodedLen(bytes) <= bufSize)
+
+        val encBuf = ByteArray(bufSize)
+        val encoded = Base64.encode(bytes, encBuf).unwrap()
         assertEquals("ZXhhbXBsZSBieXRlc3RyaW5nIQ==", encoded)
-        assertContentEquals(bytes, Base64.decode(encoded, ByteArray(128)).success().toByteArray())
+
+        val decBuf = ByteArray(bufSize)
+        val decoded = Base64.decode(encoded, decBuf).unwrap()
+        assertContentEquals(bytes, decoded.toByteArray())
     }
 }

@@ -20,17 +20,24 @@ class CryptTest {
             "./0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnyz..",
         )
 
-    @Test fun encodeTestVectors() = encodeTestVectors(Base64Crypt, testVectors)
+    @Test
+    fun encodeTestVectors() = encodeTestVectors(Base64Crypt, testVectors)
 
-    @Test fun decodeTestVectors() = decodeTestVectors(Base64Crypt, testVectors)
+    @Test
+    fun decodeTestVectors() = decodeTestVectors(Base64Crypt, testVectors)
 
-    @Test fun encodeAndDecodeVariousLengths() = encodeAndDecodeVariousLengths(Base64Crypt)
+    @Test
+    fun encodeAndDecodeVariousLengths() = encodeAndDecodeVariousLengths(Base64Crypt)
 
-    @Test fun rejectTrailingWhitespace() {
-        assertEquals(Error.InvalidEncoding, Base64Crypt.decode("OKC9tOTKagohutGPa6/n4ij7LQjpxAPj7tlOOOf5z4i\n", ByteArray(1024)).error)
+    @Test
+    fun rejectTrailingWhitespace() {
+        val input = "OKC9tOTKagohutGPa6/n4ij7LQjpxAPj7tlOOOf5z4i\n"
+        assertEquals(Error.InvalidEncoding, Base64Crypt.decode(input, ByteArray(1024)).error)
     }
 
-    @Test fun unpaddedRejectTrailingEquals() {
-        assertEquals(Error.InvalidEncoding, Base64Crypt.decode("OKC9tOTKagohutGPa6/n4ij7LQjpxAPj7tlOOOf5z4i=", ByteArray(1024)).error)
+    @Test
+    fun unpaddedRejectTrailingEquals() {
+        val input = "OKC9tOTKagohutGPa6/n4ij7LQjpxAPj7tlOOOf5z4i="
+        assertEquals(Error.InvalidEncoding, Base64Crypt.decode(input, ByteArray(1024)).error)
     }
 }

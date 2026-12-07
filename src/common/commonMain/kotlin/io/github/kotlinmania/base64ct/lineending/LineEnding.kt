@@ -1,27 +1,61 @@
-// port-lint: source src/line_ending.rs
+// port-lint: source line_ending.rs
 package io.github.kotlinmania.base64ct.lineending
 
-internal const val CHAR_CR: Byte = 13
-internal const val CHAR_LF: Byte = 10
+// Line endings.
 
-/** Newline conventions supported by wrapped Base64. */
-enum class LineEnding {
+/**
+ * Carriage return.
+ */
+internal const val CHAR_CR: Byte = 0x0d
+
+/**
+ * Line feed.
+ */
+internal const val CHAR_LF: Byte = 0x0a
+
+/**
+ * Line endings: variants of newline characters that can be used with Base64.
+ *
+ * Use [LineEnding.default] to get an appropriate line ending for the
+ * current operating system.
+ */
+public enum class LineEnding {
+    /**
+     * Carriage return: `\r` (Pre-OS X Macintosh).
+     */
     CR,
+
+    /**
+     * Line feed: `\n` (Unix OSes).
+     */
     LF,
+
+    /**
+     * Carriage return + line feed: `\r\n` (Windows).
+     */
     CRLF,
     ;
 
-    fun asBytes(): ByteArray =
+    /**
+     * Get the byte serialization of this [LineEnding].
+     */
+    public fun asBytes(): ByteArray =
         when (this) {
             CR -> byteArrayOf(CHAR_CR)
             LF -> byteArrayOf(CHAR_LF)
             CRLF -> byteArrayOf(CHAR_CR, CHAR_LF)
         }
 
-    fun len(): Int = asBytes().size
+    /**
+     * Get the encoded length of this [LineEnding].
+     */
+    public fun len(): Int = asBytes().size
 
-    companion object {
-        fun default(): LineEnding = platformLineEnding()
+    public companion object {
+        /**
+         * Default line ending matching conventions for the target OS.
+         */
+        public fun default(): LineEnding = platformLineEnding()
     }
 }
 

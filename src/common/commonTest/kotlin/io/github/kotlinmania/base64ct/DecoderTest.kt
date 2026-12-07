@@ -1,4 +1,4 @@
-// port-lint: tests src/decoder.rs
+// port-lint: tests decoder.rs
 package io.github.kotlinmania.base64ct
 
 import io.github.kotlinmania.base64ct.alphabet.standard.Base64
@@ -12,47 +12,70 @@ import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
 class DecoderTest {
-    @Test fun decodePadded() = decodeTest(PADDED_BIN) { Decoder.new(PADDED_BASE64.encodeToByteArray(), Base64).success() }
+    @Test
+    fun decodePadded() {
+        decodeTest(PADDED_BIN) {
+            Decoder.new(PADDED_BASE64.encodeToByteArray(), Base64).unwrap()
+        }
+    }
 
-    @Test fun decodeUnpadded() = decodeTest(UNPADDED_BIN) { Decoder.new(UNPADDED_BASE64.encodeToByteArray(), Base64Unpadded).success() }
+    @Test
+    fun decodeUnpadded() {
+        decodeTest(UNPADDED_BIN) {
+            Decoder.new(UNPADDED_BASE64.encodeToByteArray(), Base64Unpadded).unwrap()
+        }
+    }
 
-    @Test fun decodeMultilinePadded() =
+    @Test
+    fun decodeMultilinePadded() {
         decodeTest(MULTILINE_PADDED_BIN) {
-            Decoder.newWrapped(MULTILINE_PADDED_BASE64.encodeToByteArray(), 70, Base64).success()
+            Decoder.newWrapped(MULTILINE_PADDED_BASE64.encodeToByteArray(), 70, Base64).unwrap()
         }
+    }
 
-    @Test fun decodeMultilineUnpadded() =
+    @Test
+    fun decodeMultilineUnpadded() {
         decodeTest(MULTILINE_UNPADDED_BIN) {
-            Decoder.newWrapped(MULTILINE_UNPADDED_BASE64.encodeToByteArray(), 70, Base64Unpadded).success()
+            Decoder.newWrapped(MULTILINE_UNPADDED_BASE64.encodeToByteArray(), 70, Base64Unpadded).unwrap()
         }
-
-    @Test fun readMultilinePadded() {
-        val decoder = Decoder.newWrapped(MULTILINE_PADDED_BASE64.encodeToByteArray(), 70, Base64).success()
-        val buffer = mutableListOf<Byte>()
-        assertEquals(MULTILINE_PADDED_BIN.size, decoder.readToEnd(buffer).success())
-        assertContentEquals(MULTILINE_PADDED_BIN, buffer.toByteArray())
     }
 
-    @Test fun decodeEmptyAtEnd() {
-        val decoder = Decoder.new("AAAA".encodeToByteArray(), Base64).success()
-        assertContentEquals(ByteArray(3), decoder.decode(ByteArray(3)).success().toByteArray())
-        assertContentEquals(ByteArray(0), decoder.decode(ByteArray(0)).success().toByteArray())
+    @Test
+    fun readMultilinePadded() {
+        val decoder = Decoder.newWrapped(MULTILINE_PADDED_BASE64.encodeToByteArray(), 70, Base64).unwrap()
+        val buf = ByteVec.new()
+        val len = decoder.readToEnd(buf).unwrap()
+        assertEquals(MULTILINE_PADDED_BIN.size, len)
+        assertContentEquals(MULTILINE_PADDED_BIN, buf.toByteArray())
     }
 
-    private fun <E : Encoding> decodeTest(expected: ByteArray, factory: () -> Decoder<E>) {
-        for (chunkSize in 1 until expected.size) {
-            val decoder = factory()
-            var remainingLen = decoder.remainingLen()
-            for (offset in expected.indices step chunkSize) {
-                val chunk = expected.copyOfRange(offset, minOf(offset + chunkSize, expected.size))
-                assertFalse(decoder.isFinished())
-                val decoded = decoder.decode(ByteArray(chunk.size)).success().toByteArray()
-                assertContentEquals(chunk, decoded)
-                remainingLen -= decoded.size
-                assertEquals(remainingLen, decoder.remainingLen())
-            }
-            assertTrue(decoder.isFinished())
-            assertEquals(0, decoder.remainingLen())
+    @Test
+    fun decodeEmptyAtEnd() {
+        val decoder = Decoder.new("AAAA".encodeToByteArray(), Base64).unwrap()
+        val buf = ByteArray(3)
+        assertContentEquals(ByteArray(3), decoder.decode(buf).unwrap().toByteArray())
+        val emptyBuf = ByteArray(0)
+        assertContentEquals(ByteArray(0), decoder.decode(emptyBuf).unwrap().toByteArray())
+    }
+}
+
+internal fun <E : Encoding> decodeTest(expected: ByteArray, factory: () -> Decoder<E>) {
+    for (chunkSize in 1 until expected.size) {
+        val decoder = factory()
+        var remainingLen = decoder.remainingLen()
+
+        for (offset in expected.indices step chunkSize) {
+            val chunk = expected.copyOfRange(offset, minOf(offset + chunkSize, expected.size))
+            assertFalse(decoder.isFinished())
+            val chunkBuf = ByteArray(chunk.size)
+            val decoded = decoder.decode(chunkBuf).unwrap().toByteArray()
+            assertContentEquals(chunk, decoded)
+
+            remainingLen -= decoded.size
+            assertEquals(remainingLen, decoder.remainingLen())
         }
+
+        assertTrue(decoder.isFinished())
+        assertEquals(0, decoder.remainingLen())
     }
 }

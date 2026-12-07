@@ -20,21 +20,29 @@ class Pbkdf2Test {
             "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz./AA",
         )
 
-    @Test fun encodeTestVectors() = encodeTestVectors(Base64Pbkdf2, testVectors)
+    @Test
+    fun encodeTestVectors() = encodeTestVectors(Base64Pbkdf2, testVectors)
 
-    @Test fun decodeTestVectors() = decodeTestVectors(Base64Pbkdf2, testVectors)
+    @Test
+    fun decodeTestVectors() = decodeTestVectors(Base64Pbkdf2, testVectors)
 
-    @Test fun encodeAndDecodeVariousLengths() = encodeAndDecodeVariousLengths(Base64Pbkdf2)
+    @Test
+    fun encodeAndDecodeVariousLengths() = encodeAndDecodeVariousLengths(Base64Pbkdf2)
 
-    @Test fun rejectTrailingWhitespace() {
-        assertEquals(Error.InvalidEncoding, Base64Pbkdf2.decode("EA2zjEJAQWeXkj6FQw/duYZxBGZfn0FZxjbEEEVvpuY\n", ByteArray(1024)).error)
+    @Test
+    fun rejectTrailingWhitespace() {
+        val input = "EA2zjEJAQWeXkj6FQw/duYZxBGZfn0FZxjbEEEVvpuY\n"
+        assertEquals(Error.InvalidEncoding, Base64Pbkdf2.decode(input, ByteArray(1024)).error)
     }
 
-    @Test fun rejectTrailingEquals() {
-        assertEquals(Error.InvalidEncoding, Base64Pbkdf2.decode("EA2zjEJAQWeXkj6FQw/duYZxBGZfn0FZxjbEEEVvpuY=", ByteArray(1024)).error)
+    @Test
+    fun rejectTrailingEquals() {
+        val input = "EA2zjEJAQWeXkj6FQw/duYZxBGZfn0FZxjbEEEVvpuY="
+        assertEquals(Error.InvalidEncoding, Base64Pbkdf2.decode(input, ByteArray(1024)).error)
     }
 
-    @Test fun rejectNonCanonicalEncoding() {
+    @Test
+    fun rejectNonCanonicalEncoding() {
         assertEquals(Error.InvalidEncoding, Base64Pbkdf2.decode("Mi", ByteArray(8)).error)
     }
 }

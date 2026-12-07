@@ -1,4 +1,4 @@
-// port-lint: source src/encoder.rs
+// port-lint: source encoder.rs
 package io.github.kotlinmania.base64ct.encoder
 
 import io.github.kotlinmania.base64ct.ByteSlice
@@ -9,170 +9,322 @@ import io.github.kotlinmania.base64ct.MIN_LINE_WIDTH
 import io.github.kotlinmania.base64ct.OperationResult
 import io.github.kotlinmania.base64ct.ReadResult
 import io.github.kotlinmania.base64ct.asSlice
-import io.github.kotlinmania.base64ct.checkedAdd
-import io.github.kotlinmania.base64ct.checkedSub
 import io.github.kotlinmania.base64ct.encoding.Encoding
 import io.github.kotlinmania.base64ct.encoding.encodeSlice
 import io.github.kotlinmania.base64ct.errors.Error
-import io.github.kotlinmania.base64ct.fail
 import io.github.kotlinmania.base64ct.lineending.LineEnding
-import io.github.kotlinmania.base64ct.result
+import io.github.kotlinmania.base64ct.usizeCheckedAdd
+import io.github.kotlinmania.base64ct.usizeCheckedMul
+import io.github.kotlinmania.base64ct.usizeCheckedSub
 
-/** Stateful Base64 encoder with buffered, incremental encoding. */
+// Buffered Base64 encoder.
+
+/**
+ * Stateful Base64 encoder with support for buffered, incremental encoding.
+ *
+ * The `E` type parameter can be any type which implements [Encoding] such as
+ * `Base64` or `Base64Unpadded`.
+ */
 // generic by design: E selects the alphabet used for every incremental encoding operation.
-class Encoder<E : Encoding> private constructor(
+public class Encoder<E : Encoding> private constructor(
     private val output: ByteSlice,
-    private val encoding: E,
+    private var cursor: Int,
+    private val blockBuffer: BlockBuffer,
     private val lineWrapper: LineWrapper?,
+    private val encoding: E,
 ) {
-    private var cursor = 0
-    private val blockBuffer = BlockBuffer()
-    private var finished = false
+    private var finished: Boolean = false
 
-    companion object {
-        fun <E : Encoding> new(output: ByteArray, encoding: E): EncoderResult<E> =
-            result(::EncoderResult) {
-                if (output.isEmpty()) fail(Error.InvalidLength)
-                Encoder(output.asSlice(), encoding, null)
+    public companion object {
+        /**
+         * Create a new encoder which writes output to the given byte slice.
+         *
+         * Output constructed using this method is not line-wrapped.
+         */
+        public fun <E : Encoding> new(output: ByteArray, encoding: E): EncoderResult<E> {
+            if (output.isEmpty()) {
+                return EncoderResult.failure(Error.InvalidLength)
             }
+            return EncoderResult.ok(
+                Encoder(
+                    output = output.asSlice(),
+                    cursor = 0,
+                    blockBuffer = BlockBuffer.default(),
+                    lineWrapper = null,
+                    encoding = encoding,
+                ),
+            )
+        }
 
-        fun <E : Encoding> newWrapped(
+        /**
+         * Create a new encoder which writes line-wrapped output to the given byte slice.
+         *
+         * Minimum allowed line width is `4`.
+         */
+        public fun <E : Encoding> newWrapped(
             output: ByteArray,
             width: Int,
             ending: LineEnding,
             encoding: E,
-        ): EncoderResult<E> =
-            result(::EncoderResult) {
-                if (output.isEmpty()) fail(Error.InvalidLength)
-                Encoder(output.asSlice(), encoding, LineWrapper.new(width, ending))
+        ): EncoderResult<E> {
+            if (output.isEmpty()) {
+                return EncoderResult.failure(Error.InvalidLength)
             }
+            val wrapper =
+                LineWrapper.new(width, ending)
+                    ?: return EncoderResult.failure(Error.InvalidLength)
+            return EncoderResult.ok(
+                Encoder(
+                    output = output.asSlice(),
+                    cursor = 0,
+                    blockBuffer = BlockBuffer.default(),
+                    lineWrapper = wrapper,
+                    encoding = encoding,
+                ),
+            )
+        }
     }
 
-    fun encode(input: ByteArray): OperationResult = result(::OperationResult) { encodeInput(input.asSlice()) }
+    /**
+     * Encode the provided buffer as Base64, writing it to the output buffer.
+     */
+    public fun encode(input: ByteArray): OperationResult {
+        val err = encodeInput(input.asSlice())
+        return if (err != null) {
+            OperationResult.failure(err)
+        } else {
+            OperationResult.ok()
+        }
+    }
 
-    private fun encodeInput(source: ByteSlice) {
-        if (finished) fail(Error.InvalidLength)
+    private fun encodeInput(source: ByteSlice): Error? {
+        if (finished) {
+            return Error.InvalidLength
+        }
         var input = source
-        if (!blockBuffer.isEmpty()) input = processBuffer(input)
-        while (!input.isEmpty()) {
+
+        if (!blockBuffer.isEmpty()) {
+            input = processBuffer(input) ?: return Error.InvalidLength
+        }
+
+        while (input.isNotEmpty()) {
             val inBlocks = input.size / 3
             val outBlocks = remaining().size / 4
             var blocks = minOf(inBlocks, outBlocks)
-            blocks = lineWrapper?.wrapBlocks(blocks) ?: blocks
-            if (blocks > 0) {
-                val len = blocks * 3
-                val aligned = input.slice(0, len)
-                input = input.slice(len)
-                performEncode(aligned)
+
+            val wrapper = lineWrapper
+            if (wrapper != null) {
+                blocks = wrapper.wrapBlocks(blocks) ?: return Error.InvalidLength
             }
-            if (!input.isEmpty()) input = processBuffer(input)
+
+            if (blocks > 0) {
+                val len = usizeCheckedMul(blocks, 3) ?: return Error.InvalidLength
+                val inAligned = input.slice(0, len)
+                input = input.slice(len)
+                performEncode(inAligned) ?: return Error.InvalidLength
+            }
+
+            if (input.isNotEmpty()) {
+                input = processBuffer(input) ?: return Error.InvalidLength
+            }
         }
+
+        return null
     }
 
-    fun position(): Int = cursor
+    /**
+     * Get the position inside of the output buffer where the write cursor is currently located.
+     */
+    public fun position(): Int = cursor
 
-    fun finish(): EncodeResult = result(::EncodeResult) { finishOutput().base64 }
+    /**
+     * Finish encoding data, returning the resulting Base64 as a [String].
+     */
+    public fun finish(): EncodeResult {
+        val finishedOut = finishWithRemaining()
+        val encoded = finishedOut.value ?: return EncodeResult.failure(checkNotNull(finishedOut.error))
+        return EncodeResult.ok(encoded.base64)
+    }
 
-    fun finishWithRemaining(): FinishResult = result(::FinishResult) { finishOutput() }
-
-    private fun finishOutput(): EncodedOutput {
-        if (finished) fail(Error.InvalidLength)
+    /**
+     * Finish encoding data, returning the resulting Base64 as a [String]
+     * along with the remaining space in the output buffer.
+     */
+    public fun finishWithRemaining(): FinishResult {
+        if (finished) {
+            return FinishResult.failure(Error.InvalidLength)
+        }
         finished = true
+
         if (!blockBuffer.isEmpty()) {
             val bufferLen = blockBuffer.position
-            performEncode(blockBuffer.bytes.asSlice().slice(0, bufferLen))
+            val block = blockBuffer.bytes.asSlice().slice(0, bufferLen)
+            performEncode(block) ?: return FinishResult.failure(Error.InvalidLength)
         }
-        return EncodedOutput(output.slice(0, cursor).text(), output.slice(cursor))
+
+        val base64Bytes = output.slice(0, cursor)
+        val remainingSlice = output.slice(cursor)
+        val text =
+            try {
+                base64Bytes.text()
+            } catch (_: CharacterCodingException) {
+                return FinishResult.failure(Error.InvalidEncoding)
+            }
+        return FinishResult.ok(EncodedOutput(text, remainingSlice))
     }
 
+    /**
+     * Borrow the remaining data in the buffer.
+     */
     private fun remaining(): ByteSlice = output.slice(cursor)
 
-    private fun processBuffer(input: ByteSlice): ByteSlice {
-        val rest = blockBuffer.fill(input)
-        if (blockBuffer.isFull()) performEncode(blockBuffer.take().asSlice())
+    /**
+     * Fill the block buffer with data, consuming and encoding it when full.
+     */
+    private fun processBuffer(input: ByteSlice): ByteSlice? {
+        val rest = blockBuffer.fill(input) ?: return null
+        if (blockBuffer.isFull()) {
+            val block = blockBuffer.take()
+            performEncode(block.asSlice()) ?: return null
+        }
         return rest
     }
 
-    private fun performEncode(input: ByteSlice): Int {
-        var len = encoding.encodeSlice(input, remaining()).size
-        len = lineWrapper?.insertNewlines(output.slice(cursor), len) ?: len
-        cursor = checkedAdd(cursor, len)
+    /**
+     * Perform Base64 encoding operation.
+     */
+    private fun performEncode(input: ByteSlice): Int? {
+        val encoded = encoding.encodeSlice(input, remaining()) ?: return null
+        var len = encoded.size
+
+        val wrapper = lineWrapper
+        if (wrapper != null) {
+            len = wrapper.insertNewlines(output.slice(cursor), len) ?: return null
+        }
+
+        cursor = usizeCheckedAdd(cursor, len) ?: return null
         return len
     }
 
-    fun write(buf: ByteArray): ReadResult =
-        result(::ReadResult) {
-            encodeInput(buf.asSlice())
-            buf.size
+    /**
+     * Write bytes into the incremental encoder (`std::io::Write::write`).
+     */
+    public fun write(buf: ByteArray): ReadResult {
+        val err = encodeInput(buf.asSlice())
+        return if (err != null) {
+            ReadResult.failure(err)
+        } else {
+            ReadResult.ok(buf.size)
         }
+    }
 
-    /** Flushing does not finalize a partial Base64 block. */
-    fun flush(): OperationResult =
-        result(::OperationResult) {
-            if (finished) fail(Error.InvalidLength)
+    /**
+     * Flush incremental encoder state (`std::io::Write::flush`).
+     */
+    public fun flush(): OperationResult =
+        if (finished) {
+            OperationResult.failure(Error.InvalidLength)
+        } else {
+            OperationResult.ok()
         }
 }
 
-/** Encoded text and a writable view of the unused output capacity. */
-class EncodedOutput internal constructor(
-    val base64: String,
-    val remaining: ByteSlice,
+/**
+ * Encoded Base64 text together with a writable [ByteSlice] view of unused output capacity.
+ */
+public class EncodedOutput internal constructor(
+    public val base64: String,
+    public val remaining: ByteSlice,
 )
 
+/**
+ * Base64 encode buffer for a 1-block output.
+ */
 private class BlockBuffer {
-    var bytes = ByteArray(3)
-        private set
-    var position = 0
+    companion object {
+        const val SIZE: Int = 3
+
+        fun default(): BlockBuffer = BlockBuffer()
+    }
+
+    var bytes: ByteArray = ByteArray(SIZE)
         private set
 
-    fun fill(input: ByteSlice): ByteSlice {
-        val remaining = checkedSub(3, position)
+    var position: Int = 0
+        private set
+
+    fun fill(input: ByteSlice): ByteSlice? {
+        val remaining = usizeCheckedSub(SIZE, position) ?: return null
         val len = minOf(input.size, remaining)
         input.slice(0, len).copyTo(bytes.asSlice().slice(position))
-        position = checkedAdd(position, len)
+        position = usizeCheckedAdd(position, len) ?: return null
         return input.slice(len)
     }
 
     fun take(): ByteArray {
-        check(isFull())
+        check(isFull()) { "expected block buffer to be full" }
         val result = bytes
-        bytes = ByteArray(3)
+        bytes = ByteArray(SIZE)
         position = 0
         return result
     }
 
     fun isEmpty(): Boolean = position == 0
 
-    fun isFull(): Boolean = position == 3
+    fun isFull(): Boolean = position == SIZE
 }
 
-private class LineWrapper(
+/**
+ * Helper for wrapping Base64 at a given line width.
+ */
+private class LineWrapper private constructor(
     private var remaining: Int,
     private val width: Int,
     private val ending: LineEnding,
 ) {
     companion object {
-        fun new(width: Int, ending: LineEnding): LineWrapper {
-            if (width < MIN_LINE_WIDTH) fail(Error.InvalidLength)
-            return LineWrapper(width, width, ending)
+        fun new(width: Int, ending: LineEnding): LineWrapper? {
+            if (width < MIN_LINE_WIDTH) {
+                return null
+            }
+            return LineWrapper(remaining = width, width = width, ending = ending)
         }
     }
 
-    fun wrapBlocks(blocks: Int): Int = if (blocks * 4 >= remaining) remaining / 4 else blocks
-
-    fun insertNewlines(output: ByteSlice, length: Int): Int {
-        if (length <= remaining) {
-            remaining = checkedSub(remaining, length)
-            return length
+    fun wrapBlocks(blocks: Int): Int? {
+        val blockBytes = usizeCheckedMul(blocks, 4) ?: return null
+        return if (blockBytes >= remaining) {
+            remaining / 4
+        } else {
+            blocks
         }
+    }
+
+    fun insertNewlines(output: ByteSlice, len: Int): Int? {
+        if (len <= remaining) {
+            remaining = usizeCheckedSub(remaining, len) ?: return null
+            return len
+        }
+
         val buffer = output.slice(remaining)
-        val bufferLen = checkedSub(length, remaining)
-        check(bufferLen <= 4)
-        val bufferEnd = checkedAdd(bufferLen, ending.len())
-        if (bufferEnd >= buffer.size) fail(Error.InvalidLength)
-        for (i in bufferLen - 1 downTo 0) buffer[checkedAdd(i, ending.len())] = buffer[i]
+        val bufferLen = usizeCheckedSub(len, remaining) ?: return null
+
+        check(bufferLen <= 4) { "buffer too long: $bufferLen" }
+
+        val endingLen = ending.len()
+        val bufferEnd = usizeCheckedAdd(bufferLen, endingLen) ?: return null
+        if (bufferEnd >= buffer.size) {
+            return null
+        }
+
+        for (i in (bufferLen - 1) downTo 0) {
+            val shifted = usizeCheckedAdd(i, endingLen) ?: return null
+            buffer[shifted] = buffer[i]
+        }
+
         ending.asBytes().asSlice().copyTo(buffer)
-        remaining = checkedSub(width, bufferLen)
-        return checkedAdd(length, ending.len())
+        val newLen = usizeCheckedAdd(len, endingLen) ?: return null
+        remaining = usizeCheckedSub(width, bufferLen) ?: return null
+        return newLen
     }
 }

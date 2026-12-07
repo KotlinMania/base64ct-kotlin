@@ -47,10 +47,13 @@ struct Base64ctExportTests {
         let small = try bytes([0])
         let shortBuffer = alphabet.standard.Base64.shared.decode(src: "AAAA", dst: small)
         #expect(shortBuffer.error == errors.Error.InvalidLength)
+        let shortEncode = alphabet.standard.Base64.shared.encode(src: try bytes([1, 2, 3]), dst: small)
+        #expect(!shortEncode.isSuccess)
+        #expect(shortEncode.error == errors.InvalidLengthError.shared)
         #expect(alphabet.standard.Base64Unpadded.shared.decodeVec(input: "AA==").error == errors.Error.InvalidEncoding)
     }
 
-    @Test("Incremental encoder and decoder retain partial blocks")
+    @Test("Incremental encoder and decoder retain partial blocks and decodeToEnd into ByteVec")
     func incrementalRoundTrip() throws {
         let output = try bytes(Array(repeating: 0, count: 16))
         let made = encoder.Encoder.Companion.shared.new(output: output, encoding: alphabet.standard.Base64.shared)
@@ -66,14 +69,14 @@ struct Base64ctExportTests {
         #expect(decoderValue.decode(out: first).isSuccess)
         #expect(first[0] == 1)
         #expect(decoderValue.remainingLen() == 3)
-        let rest = try bytes([0, 0, 0])
-        #expect(decoderValue.decode(out: rest).isSuccess)
-        #expect(rest[0] == 2)
-        #expect(rest[2] == 4)
+        let vec = ByteVec.Companion.shared.fromBytes(bytes: try bytes([9]))
+        let tail = try #require(decoderValue.decodeToEnd(buf: vec).value)
+        #expect(tail.size == 3 && tail[0] == 2 && tail[2] == 4)
+        #expect(vec.size == 4 && vec[0] == 9 && vec[1] == 2 && vec[3] == 4)
         #expect(decoderValue.isFinished())
     }
 
-    @Test("Wrapped encoder preserves writable remaining capacity")
+    @Test("Wrapped encoder and wrapped decoder preserve CRLF line wrapping and writable remaining capacity")
     func wrappedOutputAndBufferView() throws {
         let output = try bytes(Array(repeating: 0, count: 16))
         let made = encoder.Encoder.Companion.shared.newWrapped(
@@ -87,6 +90,16 @@ struct Base64ctExportTests {
         #expect(finished.remaining.size == 6)
         finished.remaining[0] = 42
         #expect(output[10] == 42)
+        let wrappedDecoder = try #require(
+            decoder.Decoder.Companion.shared.newWrapped(
+                input: try bytes(Array("AQID\r\nBA==".utf8)),
+                lineWidth: 4,
+                encoding: alphabet.standard.Base64.shared
+            ).value
+        )
+        let out = ByteVec.Companion.shared.new()
+        #expect(wrappedDecoder.readToEnd(buf: out).value == 4)
+        #expect(out.size == 4 && out[0] == 1 && out[3] == 4)
     }
 
     @Test("Arithmetic alphabet conversion maps all six-bit values")
@@ -132,6 +145,8 @@ struct Base64ctExportTests {
         let decoded = try #require(alphabet.standard.Base64.shared.decodeInPlace(buf: inplace).value)
         #expect(decoded.size == 3)
         #expect(decoded[0] == 1 && decoded[1] == 2 && decoded[2] == 3)
+        let badInplace = try bytes(Array("A===".utf8))
+        #expect(alphabet.standard.Base64.shared.decodeInPlace(buf: badInplace).error == errors.InvalidEncodingError.shared)
         let output = try bytes(Array(repeating: 0, count: 8))
         let encoderValue = try #require(encoder.Encoder.Companion.shared.new(output: output, encoding: alphabet.standard.Base64.shared).value)
         let written = encoderValue.write(buf: try bytes([1, 2]))
